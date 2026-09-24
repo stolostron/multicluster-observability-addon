@@ -4,7 +4,9 @@ go 1.27.2
 
 require (
 	github.com/ViaQ/logerr/v2 v2.1.0
+	github.com/cert-manager/cert-manager v1.20.2
 	github.com/go-logr/logr v1.4.4
+	github.com/grafana/loki/operator/api/loki v0.0.0-20260618161557-5b6cddfaab00
 	github.com/open-telemetry/opentelemetry-operator v0.148.0
 	github.com/openshift/api v0.0.0-20260619095050-5346161d1bf2
 	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20250626181834-6b13ce208eb8 // release-6.3
@@ -43,7 +45,6 @@ require (
 require (
 	cel.dev/expr v0.25.2 // indirect
 	dario.cat/mergo v1.0.2 // indirect
-	github.com/AdaLogics/go-fuzz-headers v0.0.0-20240806141605-e8a1dd7889d6 // indirect
 	github.com/BurntSushi/toml v1.5.0 // indirect
 	github.com/Masterminds/goutils v1.1.1 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
@@ -196,6 +197,7 @@ require (
 	k8s.io/streaming v0.37.2 // indirect
 	open-cluster-management.io/sdk-go v1.3.0 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.36.0 // indirect
+	sigs.k8s.io/gateway-api v1.5.0 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
