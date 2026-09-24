@@ -45,6 +45,8 @@ const (
 	ClusterLogForwardersResource = "clusterlogforwarders"
 	SpokeCLFName                 = "mcoa-instance"
 	SpokeCLFNamespace            = "openshift-logging"
+	LokiStacksResource           = "lokistacks"
+	HubNamespace                 = "local-cluster"
 	ClfProbeKey                  = "isReady"
 	ClfProbePath                 = ".status.conditions[?(@.type==\"Ready\")].status"
 
@@ -119,7 +121,15 @@ const (
 	// runs on the hub rather than the spoke, so resources it creates exist on the hub only.
 	KlusterletDeployModeAnnotation = "import.open-cluster-management.io/klusterlet-deploy-mode"
 	KlusterletDeployModeHosted     = "Hosted"
+
+	GlobalPlacementName      = "global"
+	GlobalPlacementNamespace = "open-cluster-management-global-set"
 )
+
+var GlobalPlacementRef = addonv1beta1.PlacementRef{
+	Name:      GlobalPlacementName,
+	Namespace: GlobalPlacementNamespace,
+}
 
 var (
 	ErrInvalidConfigurationValue  = errors.New("invalid configuration value")
