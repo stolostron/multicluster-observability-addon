@@ -771,7 +771,7 @@ func TestBuildOptions(t *testing.T) {
 			resources: func() []client.Object {
 				res := createResources()
 				res = append(res, &routev1.Route{
-					Name:      mcoaObsAPIRouteName,
+					Name:      mcoagatewayRouteName,
 					Namespace: config.HubInstallNamespace,
 					Spec: routev1.RouteSpec{
 						Host: "obs-api.apps.example.com",
@@ -785,7 +785,7 @@ func TestBuildOptions(t *testing.T) {
 				require.Len(t, opts.Platform.PrometheusAgent.Spec.RemoteWrite, 1)
 
 				rw := opts.Platform.PrometheusAgent.Spec.RemoteWrite[0]
-				assert.Equal(t, cooprometheusv1.URL("https://obs-api.apps.example.com/api/metrics/v1/default/api/v1/receive"), rw.URL)
+				assert.Equal(t, cooprometheusv1.URL("https://obs-api.apps.example.com/api/metrics/v1/api/v1/receive"), rw.URL)
 				require.NotNil(t, rw.ProxyURL)
 				// Overridden endpoint is HTTPS, so ProxyURL must recompute to the HTTPS proxy instead of the initial HTTP proxy
 				assert.Equal(t, "https://secure-proxy.example.com:8443", *rw.ProxyURL)
