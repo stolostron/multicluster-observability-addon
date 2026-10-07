@@ -12,6 +12,7 @@ import (
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	rshandlers "github.com/stolostron/multicluster-observability-addon/internal/analytics/rightsizing/handlers"
 	mconfig "github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,6 +30,8 @@ import (
 )
 
 var originalResourceAnnotationBytes = []byte(addoncfg.AnnotationOriginalResource)
+
+const alertmanagerStatefulSetService = "alertmanager-operated"
 
 // WatcherReconciler triggers reconciliation in the AddonManager when something changes in an upstream resource
 type WatcherReconciler struct {
@@ -67,6 +70,8 @@ func SetupWithManager(mgr ctrl.Manager, addonManager addonmanager.AddonManager, 
 		Watches(&corev1.ConfigMap{}, r.enqueueForConfigResource(), builder.OnlyMetadata).
 		Watches(&corev1.ConfigMap{}, r.enqueueForAllManagedClusters(), builder.WithPredicates(predicate.Or(imagesConfigMapPredicate, rshandlers.RSConfigMapPredicate())), builder.OnlyMetadata).
 		Watches(common.NewMultiClusterHub(), r.enqueueForAllManagedClusters(), builder.WithPredicates(mchNetworkPoliciesPredicate)).
+		// Re-render the hub gateway when Alertmanager's desired replica count changes.
+		Watches(&appsv1.StatefulSet{}, r.enqueueForLocalCluster(), alertmanagerStatefulSetPredicate).
 		Complete(r)
 }
 
@@ -155,6 +160,18 @@ func (r *WatcherReconciler) updateCache(mw *workv1.ManifestWork) {
 	r.Cache.Add(mw.Namespace, mw.Name, keys)
 }
 
+func (r *WatcherReconciler) enqueueForLocalCluster() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		r.Log.V(2).Info("Enqueue for local cluster event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
+		return []reconcile.Request{
+			{
+				Name:      addoncfg.Name,
+				Namespace: addoncfg.HubNamespace,
+			},
+		}
+	})
+}
+
 func (r *WatcherReconciler) enqueueForAllManagedClusters() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		r.Log.V(2).Info("Enqueue for all managed clusters", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
@@ -239,6 +256,51 @@ var imagesConfigMapPredicate = predicate.Funcs{
 		return false
 	},
 }
+
+func isAlertmanagerStatefulSet(obj client.Object) bool {
+	statefulSet, ok := obj.(*appsv1.StatefulSet)
+	return ok && obj.GetNamespace() == mconfig.HubInstallNamespace &&
+		statefulSet.Spec.ServiceName == alertmanagerStatefulSetService
+}
+
+// alertmanagerStatefulSetPredicate filters events to the Alertmanager StatefulSet.
+// Its desired replica count determines the set of stable pod URLs sent to the gateway.
+var alertmanagerStatefulSetPredicate = builder.WithPredicates(predicate.Funcs{
+	CreateFunc: func(e event.CreateEvent) bool {
+		return isAlertmanagerStatefulSet(e.Object)
+	},
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldStatefulSet, oldOK := e.ObjectOld.(*appsv1.StatefulSet)
+		newStatefulSet, newOK := e.ObjectNew.(*appsv1.StatefulSet)
+		if !oldOK || !newOK {
+			return false
+		}
+
+		oldMatches := isAlertmanagerStatefulSet(oldStatefulSet)
+		newMatches := isAlertmanagerStatefulSet(newStatefulSet)
+		if !oldMatches && !newMatches {
+			return false
+		}
+		if oldMatches != newMatches {
+			return true
+		}
+
+		oldReplicas, newReplicas := int32(1), int32(1)
+		if oldStatefulSet.Spec.Replicas != nil {
+			oldReplicas = *oldStatefulSet.Spec.Replicas
+		}
+		if newStatefulSet.Spec.Replicas != nil {
+			newReplicas = *newStatefulSet.Spec.Replicas
+		}
+		return oldReplicas != newReplicas
+	},
+	DeleteFunc: func(e event.DeleteEvent) bool {
+		return isAlertmanagerStatefulSet(e.Object)
+	},
+	GenericFunc: func(e event.GenericEvent) bool {
+		return false
+	},
+})
 
 func mchNetworkPoliciesEnabled(o client.Object) bool {
 	u, ok := o.(*unstructured.Unstructured)
