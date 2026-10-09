@@ -16,6 +16,7 @@ import (
 	clusterinfov1beta1 "github.com/stolostron/cluster-lifecycle-api/clusterinfo/v1beta1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	"github.com/stolostron/multicluster-observability-addon/internal/mcoagateway"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -771,10 +772,19 @@ func TestBuildOptions(t *testing.T) {
 			resources: func() []client.Object {
 				res := createResources()
 				res = append(res, &routev1.Route{
-					Name:      mcoagatewayRouteName,
+					Name:      mcoagateway.GatewayRouteName,
 					Namespace: config.HubInstallNamespace,
 					Spec: routev1.RouteSpec{
 						Host: "obs-api.apps.example.com",
+					},
+				})
+				res = append(res, &corev1.Secret{
+					Name:      mcoagateway.DefaultCollectionMTLSSecretName,
+					Namespace: spokeName,
+					Data: map[string][]byte{
+						"ca.crt":  []byte("test-ca"),
+						"tls.crt": []byte("test-crt"),
+						"tls.key": []byte("test-key"),
 					},
 				})
 				return res
