@@ -116,6 +116,7 @@ const (
 	RsProbePath             = ".metadata.name"
 
 	VendorOverrideAnnotationKey = "mcoa-override-vendor"
+	ThanosOperatorAnnotationKey = "mcoa-thanos-operator"
 	AnnotationOriginalResource  = "mcoa.openshift.io/original-resource"
 
 	// Hosted klusterlet mode: when this annotation is "Hosted", the OCM registration agent

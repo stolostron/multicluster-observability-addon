@@ -41,6 +41,6 @@ spec:
     value: "true"
   # Managed Logging
   - name: platformLogsDefault
-    defaultValue: "false"
+    value: "false"
   - name: hubHostname
-    defaultValue: ""
+    value: ""
