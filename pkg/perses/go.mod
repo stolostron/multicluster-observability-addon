@@ -7,6 +7,8 @@ require (
 	github.com/perses/perses v0.55.0
 	github.com/perses/plugins/barchart v0.14.1
 	github.com/perses/plugins/gaugechart v0.14.1
+	github.com/perses/plugins/logstable v0.4.1
+	github.com/perses/plugins/loki v0.7.1
 	github.com/perses/plugins/markdown v0.13.1
 	github.com/perses/plugins/piechart v0.15.1
 	github.com/perses/plugins/prometheus v0.59.1
