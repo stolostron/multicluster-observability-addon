@@ -118,6 +118,8 @@ require (
 	github.com/perses/community-mixins v0.0.0-20261113142015-3c4606840853 // indirect
 	github.com/perses/plugins/barchart v0.14.1 // indirect
 	github.com/perses/plugins/gaugechart v0.14.1 // indirect
+	github.com/perses/plugins/logstable v0.4.1 // indirect
+	github.com/perses/plugins/loki v0.7.1 // indirect
 	github.com/perses/plugins/markdown v0.13.1 // indirect
 	github.com/perses/plugins/piechart v0.15.1 // indirect
 	github.com/perses/plugins/prometheus v0.59.1 // indirect
