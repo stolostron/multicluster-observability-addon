@@ -200,7 +200,9 @@ func runControllers(ctx context.Context, kubeConfig *rest.Config) error {
 	}
 
 	// Count, per right-sizing kind, the managed clusters whose addon ManifestWork holds the kind's rule.
-	addonmetrics.RegisterRightSizingClustersCollector(sharedMgr.GetCache(), logger.WithName("rightsizing-clusters"))
+	if _, err = addonmetrics.RegisterRightSizingClustersCollector(sharedMgr.GetCache(), logger.WithName("rightsizing-clusters")); err != nil {
+		return fmt.Errorf("unable to register the right-sizing cluster count collector: %w", err)
+	}
 
 	go func() {
 		logger.Info("Starting shared controller-runtime manager")
