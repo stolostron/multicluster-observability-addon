@@ -2,8 +2,9 @@ package integration
 
 import (
 	"context"
-	"math"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -291,15 +293,19 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 	requireRightSizingGauge(t, map[string]float64{"namespace": 0, "virtualization": 0, "workload": 0, "pod": 0})
 }
 
-// requireRightSizingGauge waits until acm_rightsizing_recommendation_enabled holds want for every kind.
+// requireRightSizingGauge waits until crmetrics.Registry, the registry the manager's /metrics serves, holds
+// exactly the 4 acm_rightsizing_recommendation_enabled series with want's values. Reading the registry, not
+// the GaugeVec, fails when the gauge is not registered or a kind's series is missing.
 func requireRightSizingGauge(t *testing.T, want map[string]float64) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		for kind, v := range want {
-			if math.Abs(testutil.ToFloat64(addonmetrics.RightSizingRecommendationEnabled.WithLabelValues(kind))-v) > 0.001 {
-				return false
-			}
-		}
-		return true
+	var expected strings.Builder
+	expected.WriteString("# HELP acm_rightsizing_recommendation_enabled Whether a right-sizing recommendation kind is enabled on the hub (1) or disabled (0).\n")
+	expected.WriteString("# TYPE acm_rightsizing_recommendation_enabled gauge\n")
+	for _, kind := range []string{"namespace", "pod", "virtualization", "workload"} {
+		fmt.Fprintf(&expected, "acm_rightsizing_recommendation_enabled{kind=%q} %g\n", kind, want[kind])
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NoError(c, testutil.GatherAndCompare(crmetrics.Registry, strings.NewReader(expected.String()),
+			"acm_rightsizing_recommendation_enabled"))
 	}, 15*time.Second, 200*time.Millisecond, "expected acm_rightsizing_recommendation_enabled %v", want)
 }
