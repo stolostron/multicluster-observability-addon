@@ -5,10 +5,12 @@
 package metrics
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMetricsRegistrationAndRecording(t *testing.T) {
@@ -47,4 +49,22 @@ func TestMetricsRegistrationAndRecording(t *testing.T) {
 
 	assert.InDelta(t, 1.0, testutil.ToFloat64(ClusterReconcileTotal.WithLabelValues("cluster-1", ResultSuccess)), 0.001)
 	assert.InDelta(t, 3.0, testutil.ToFloat64(ClusterReconcileTotal.WithLabelValues("cluster-1", ResultError)), 0.001)
+}
+
+// The MCO recording rule kind:acm_rightsizing_recommendation_enabled:max reads this gauge by its exact name.
+// Comparing the full exposition text pins the name, the help text and the type, so adding a Subsystem fails
+// here instead of silently renaming the Telemetry source.
+func TestRightSizingRecommendationEnabledExposition(t *testing.T) {
+	RightSizingRecommendationEnabled.Reset()
+	t.Cleanup(RightSizingRecommendationEnabled.Reset)
+
+	RightSizingRecommendationEnabled.WithLabelValues("namespace").Set(1)
+
+	expected := `
+# HELP acm_rightsizing_recommendation_enabled Whether a right-sizing recommendation kind is enabled on the hub (1) or disabled (0).
+# TYPE acm_rightsizing_recommendation_enabled gauge
+acm_rightsizing_recommendation_enabled{kind="namespace"} 1
+`
+	require.NoError(t, testutil.CollectAndCompare(RightSizingRecommendationEnabled, strings.NewReader(expected),
+		"acm_rightsizing_recommendation_enabled"))
 }

@@ -77,6 +77,18 @@ var (
 		},
 		[]string{"cluster", "result"},
 	)
+
+	// RightSizingRecommendationEnabled reports, per right-sizing recommendation kind, whether the kind is
+	// enabled on the hub. The MCO recording rule kind:acm_rightsizing_recommendation_enabled:max reads it
+	// for Telemetry. It has no Subsystem on purpose: the "mcoa" subsystem would rename it to
+	// mcoa_acm_rightsizing_recommendation_enabled, and that rule would record nothing.
+	RightSizingRecommendationEnabled = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "acm_rightsizing_recommendation_enabled",
+			Help: "Whether a right-sizing recommendation kind is enabled on the hub (1) or disabled (0).",
+		},
+		[]string{"kind"},
+	)
 )
 
 func init() {
@@ -86,5 +98,6 @@ func init() {
 		HealthCheckStatus,
 		HealthCheckFailures,
 		ClusterReconcileTotal,
+		RightSizingRecommendationEnabled,
 	)
 }
