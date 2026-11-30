@@ -35,10 +35,12 @@ var rightSizingRuleKinds = map[string]string{
 // All 4 rule names start with this prefix; it skips the JSON decode for every other manifest.
 var rightSizingRuleNamePrefix = []byte("acm-rs-")
 
-// rightSizingListTimeout bounds the cache List in Collect. Until the ManifestWork informer has synced, the
-// cache List blocks until its ctx ends, and /metrics waits for the slowest collector. The MCO ServiceMonitor
-// gives a scrape 10s, so the List gives up well before that: a slow List then drops only this metric, not the
-// whole scrape with every other MCOA series.
+// rightSizingListTimeout bounds how long the cache List in Collect waits for the ManifestWork informer to
+// sync. Before the sync, the List blocks until the sync or the end of its ctx, and /metrics waits for the
+// slowest collector. The MCO ServiceMonitor gives a scrape 10s, so the List gives up well before that: a List
+// still waiting for the sync then drops only this metric, not the whole scrape with every other MCOA series.
+// After the sync, the List ignores its ctx, so the timeout does not bound the walk over the cached works,
+// and it never bounds the decode after the List.
 const rightSizingListTimeout = 2 * time.Second
 
 var rightSizingManagedClustersDesc = prometheus.NewDesc(
