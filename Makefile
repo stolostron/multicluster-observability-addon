@@ -109,8 +109,9 @@ $(PROMTOOL):
 	bash ./hack/install-promtool.sh "$(PROMTOOL_VERSION)" "$@"
 
 .PHONY: test-promql
-test-promql: $(PROMTOOL) ## Evaluate generated right-sizing queries with a pinned promtool binary.
+test-promql: $(PROMTOOL) ## Evaluate generated PromQL with a pinned promtool binary.
 	PROMTOOL="$(PROMTOOL)" go test -tags=promql -run 'WithPromtool$$' -count=1 ./internal/analytics/rightsizing/workload
+	cd pkg/perses && PROMTOOL="$(abspath $(PROMTOOL))" go test -tags=promql -run 'WithPromtool$$' -count=1 ./panels/virtualization
 
 .PHONY: bench
 bench: ## Run Go performance benchmarks with memory allocation profiling
