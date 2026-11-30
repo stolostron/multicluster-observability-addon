@@ -2,6 +2,7 @@ package defaulthubstack
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -56,6 +58,19 @@ func newTestScheme() *runtime.Scheme {
 func persesDashboardCRD() *apiextensionsv1.CustomResourceDefinition {
 	return &apiextensionsv1.CustomResourceDefinition{
 		ObjectMeta: metav1.ObjectMeta{Name: "persesdashboards.perses.dev"},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
+				{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
+			},
+		},
+	}
+}
+
+// persesDatasourceCRD returns the datasource CRD. The hub reconciler reads it
+// before it writes datasources.
+func persesDatasourceCRD() *apiextensionsv1.CustomResourceDefinition {
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "persesdatasources.perses.dev"},
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
 				{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
@@ -211,7 +226,7 @@ func TestReconcile_DynamicWatchesPendingRequeues(t *testing.T) {
 		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(aodc, persesDashboardCRD()).Build()
+		WithObjects(aodc, persesDashboardCRD(), persesDatasourceCRD()).Build()
 
 	r := &DefaultHubStackReconciler{
 		Client: fakeClient,
@@ -303,7 +318,7 @@ func TestReconcile_RightSizingInstallsCOOOnHub(t *testing.T) {
 	}
 	dashboardCRD := persesDashboardCRDWithoutWebhook()
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(aodc, dashboardCRD).Build()
+		WithObjects(aodc, dashboardCRD, persesDatasourceCRD()).Build()
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
@@ -326,6 +341,12 @@ func TestReconcile_RightSizingInstallsCOOOnHub(t *testing.T) {
 	dashboard := &persesv1.PersesDashboard{}
 	err = fakeClient.Get(t.Context(), client.ObjectKey{Name: "acm-rs-namespace-overview", Namespace: addoncfg.AnalyticsNamespace}, dashboard)
 	require.True(t, errors.IsNotFound(err), "dashboard must wait for conversion: %v", err)
+
+	// The dashboard wait does not hold back the datasource.
+	require.NoError(t, fakeClient.Get(t.Context(), types.NamespacedName{
+		Name:      "rbac-query-proxy-datasource",
+		Namespace: addoncfg.AnalyticsNamespace,
+	}, &persesv1.PersesDatasource{}), "the analytics datasource must not wait for the dashboard conversion")
 
 	require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(dashboardCRD), dashboardCRD))
 	dashboardCRD.Spec.Conversion = &apiextensionsv1.CustomResourceConversion{
@@ -416,7 +437,7 @@ func testPrunedDashboardApply(t *testing.T, fields []string) {
 	prune := true
 	pruned := 0
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(aodc, persesDashboardCRD()).
+		WithObjects(aodc, persesDashboardCRD(), persesDatasourceCRD()).
 		WithInterceptorFuncs(interceptor.Funcs{
 			// The fake client cannot prune. Answer like an API server that has yet to
 			// observe the CRD update: the dashboard comes back without those fields.
@@ -464,6 +485,377 @@ func testPrunedDashboardApply(t *testing.T, fields []string) {
 	assert.NotEmpty(t, dashboard.Spec.Panels)
 }
 
+func managedLabels() map[string]string {
+	return map[string]string{addoncfg.ManagedByK8sLabelKey: cooresource.ManagedByLabelValue}
+}
+
+func hubStackAODC(vars ...addonv1beta1.CustomizedVariable) *addonv1beta1.AddOnDeploymentConfig {
+	return &addonv1beta1.AddOnDeploymentConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: addoncfg.Name, Namespace: addoncfg.InstallNamespace},
+		Spec:       addonv1beta1.AddOnDeploymentConfigSpec{CustomizedVariables: vars},
+	}
+}
+
+func managedDashboard(namespace, name string) *persesv1.PersesDashboard {
+	return &persesv1.PersesDashboard{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: managedLabels()}}
+}
+
+func managedDatasource(namespace, name string) *persesv1.PersesDatasource {
+	ds := &persesv1.PersesDatasource{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: managedLabels()}}
+	// The Perses model rejects a datasource without a plugin kind when the fake client reads it.
+	ds.Spec.Config.Plugin.Kind = "PrometheusDatasource"
+	return ds
+}
+
+// applyKind returns the kind of a server-side apply configuration.
+func applyKind(obj runtime.ApplyConfiguration) string {
+	if u, ok := obj.(interface{ GetKind() string }); ok {
+		return u.GetKind()
+	}
+	return ""
+}
+
+// persesNoKindMatch is the error a client returns for a Perses kind whose API is missing.
+func persesNoKindMatch(kind string) error {
+	return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "perses.dev", Kind: kind}, SearchedVersions: []string{"v1alpha1"}}
+}
+
+// exists reports whether obj exists on the hub, and reads it into obj when it does.
+func exists(t testing.TB, c client.Client, obj client.Object) bool {
+	t.Helper()
+	err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj)
+	if errors.IsNotFound(err) {
+		return false
+	}
+	require.NoError(t, err)
+	return true
+}
+
+// TestReconcile_PersesWaitStillReconcilesOtherResources checks that a wait for the
+// Perses API defers only the writes that have to wait. The rest of the pass still
+// runs: the orphan dashboard cleanup, the datasources, the UIPlugin, the analytics
+// namespace and the COO teardown. Any other error still stops the pass at once.
+func TestReconcile_PersesWaitStillReconcilesOtherResources(t *testing.T) {
+	rsNamespaceOffVMOn := []addonv1beta1.CustomizedVariable{
+		{Name: addon.KeyRightSizingDelegated, Value: "true"},
+		{Name: addon.KeyPlatformNamespaceRightSizing, Value: "disabled"},
+		{Name: addon.KeyPlatformVirtualizationRightSizing, Value: "enabled"},
+	}
+	rsNamespaceOn := []addonv1beta1.CustomizedVariable{
+		{Name: addon.KeyRightSizingDelegated, Value: "true"},
+		{Name: addon.KeyPlatformNamespaceRightSizing, Value: "enabled"},
+	}
+	metricsUIOnly := []addonv1beta1.CustomizedVariable{
+		{Name: addon.KeyPlatformMetricsCollection, Value: string(addon.PrometheusAgentV1alpha1)},
+		{Name: addon.KeyPlatformMetricsUI, Value: string(addon.UIPluginV1alpha1)},
+		{Name: addon.KeyMetricsHubHostname, Value: "https://thanos-querier.example.com"},
+	}
+	deletingDashboardCRD := persesDashboardCRD()
+	deletingDashboardCRD.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	deletingDashboardCRD.Finalizers = []string{"test.perses.dev/keep"}
+	unservedDashboardCRD := persesDashboardCRDWithoutWebhook()
+	unservedDashboardCRD.Spec.Versions[0].Served = false
+	uiPlugin := func() *uiplugin.UIPlugin {
+		return &uiplugin.UIPlugin{ObjectMeta: metav1.ObjectMeta{Name: "monitoring"}}
+	}
+
+	const conversionWait = "perses API not ready: waiting for persesdashboards.perses.dev to configure webhook conversion for v1alpha1 writes"
+
+	tests := []struct {
+		name    string
+		vars    []addonv1beta1.CustomizedVariable
+		objs    []client.Object // CRDs and resources on the hub before the pass
+		noMatch []string        // kinds whose API is missing
+		// datasourceErr is returned by every datasource apply, dashboardErr by
+		// every dashboard apply, and deleteErr by every dashboard delete.
+		datasourceErr error
+		dashboardErr  error
+		deleteErr     error
+		// wantErr is part of the reconcile error the pass must return. When it is
+		// empty, the pass must wait with wantReason.
+		wantErr         string
+		wantReason      string
+		wantDashboards  bool            // the pass applies dashboards
+		noDashboardList bool            // the pass must not list dashboards
+		absent          []client.Object // must not exist after the pass
+		kept            []client.Object // must exist after the pass, unchanged
+		present         []client.Object // must exist after the pass
+	}{
+		{
+			name: "part of right-sizing turned off",
+			vars: rsNamespaceOffVMOn,
+			objs: []client.Object{
+				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
+				managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-namespace-overview"),
+				managedDashboard(addoncfg.AnalyticsNamespace, "acm-rightsizing-openshift-virtualization"),
+				managedDashboard(addoncfg.AnalyticsNamespace, "user-custom-dashboard"),
+			},
+			wantReason: conversionWait,
+			absent: []client.Object{
+				// The orphan is deleted.
+				managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-namespace-overview"),
+			},
+			kept: []client.Object{
+				managedDashboard(addoncfg.AnalyticsNamespace, "acm-rightsizing-openshift-virtualization"),
+				managedDashboard(addoncfg.AnalyticsNamespace, "user-custom-dashboard"),
+			},
+			present: []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource")},
+		},
+		{
+			name: "metrics UI off: install namespace datasources deleted",
+			vars: rsNamespaceOn,
+			objs: []client.Object{
+				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
+				managedDatasource(addoncfg.InstallNamespace, "rbac-query-proxy-datasource"),
+				managedDatasource(addoncfg.InstallNamespace, "platform-prometheus-datasource"),
+			},
+			wantReason: conversionWait,
+			absent: []client.Object{
+				managedDatasource(addoncfg.InstallNamespace, "rbac-query-proxy-datasource"),
+				managedDatasource(addoncfg.InstallNamespace, "platform-prometheus-datasource"),
+			},
+			present: []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource")},
+		},
+		{
+			name: "right-sizing off: analytics namespace and datasource deleted",
+			vars: metricsUIOnly,
+			objs: []client.Object{
+				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.AnalyticsNamespace, Labels: managedLabels()}},
+				managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"),
+			},
+			wantReason: conversionWait,
+			absent: []client.Object{
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.AnalyticsNamespace}},
+				managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"),
+			},
+			present: []client.Object{
+				managedDatasource(addoncfg.InstallNamespace, "rbac-query-proxy-datasource"),
+				managedDatasource(addoncfg.InstallNamespace, "platform-prometheus-datasource"),
+			},
+		},
+		{
+			name: "COO installed by someone else: MCOA's COO resources torn down",
+			vars: rsNamespaceOn,
+			objs: []client.Object{
+				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
+				&operatorsv1alpha1.Subscription{
+					ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionName, Namespace: "openshift-operators"},
+					Spec:       &operatorsv1alpha1.SubscriptionSpec{Channel: addoncfg.CooSubscriptionChannel, Package: addoncfg.CooSubscriptionName},
+				},
+				&operatorsv1.OperatorGroup{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()}},
+			},
+			wantReason: conversionWait,
+			absent: []client.Object{
+				&operatorsv1.OperatorGroup{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace}},
+			},
+		},
+		{
+			name:       "dashboard and datasource APIs missing",
+			vars:       rsNamespaceOn,
+			noMatch:    []string{"PersesDashboard", "PersesDatasource"},
+			wantReason: "perses API not ready: waiting for persesdashboards.perses.dev",
+			// A cached List of a kind whose CRD is gone can block.
+			noDashboardList: true,
+			present:         []client.Object{uiPlugin()},
+		},
+		{
+			name:           "datasource API missing",
+			vars:           rsNamespaceOn,
+			objs:           []client.Object{persesDashboardCRD()},
+			noMatch:        []string{"PersesDatasource"},
+			wantReason:     "perses API not ready: waiting for persesdatasources.perses.dev",
+			wantDashboards: true,
+			present:        []client.Object{uiPlugin()},
+		},
+		{
+			name: "dashboard CRD being deleted",
+			vars: rsNamespaceOn,
+			objs: []client.Object{
+				deletingDashboardCRD, persesDatasourceCRD(),
+				managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview"),
+			},
+			wantReason: "perses API not ready: persesdashboards.perses.dev is being deleted",
+			// The API server deletes the dashboards with their CRD, so the pass
+			// does not list them.
+			noDashboardList: true,
+			kept:            []client.Object{managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview")},
+			present:         []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource")},
+		},
+		{
+			name:    "v1alpha1 not served",
+			vars:    rsNamespaceOn,
+			objs:    []client.Object{unservedDashboardCRD, persesDatasourceCRD()},
+			wantErr: "write version is not served",
+			absent:  []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource")},
+		},
+		{
+			// A real error is never hidden behind the dashboard wait.
+			name:          "datasource write fails while dashboards wait",
+			vars:          rsNamespaceOn,
+			objs:          []client.Object{persesDashboardCRDWithoutWebhook(), persesDatasourceCRD()},
+			datasourceErr: errors.NewServiceUnavailable("datasource write refused"),
+			wantErr:       "failed to reconcile datasources",
+			// The UIPlugin is reconciled after the datasources.
+			absent: []client.Object{uiPlugin()},
+		},
+		{
+			name:      "orphan delete fails while dashboards wait",
+			vars:      rsNamespaceOn,
+			objs:      []client.Object{persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(), managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview")},
+			deleteErr: errors.NewServiceUnavailable("dashboard delete refused"),
+			wantErr:   "failed to delete orphan dashboard",
+			absent:    []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"), uiPlugin()},
+		},
+		{
+			name:           "dashboard write fails",
+			vars:           rsNamespaceOn,
+			objs:           []client.Object{persesDashboardCRD(), persesDatasourceCRD(), managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview")},
+			dashboardErr:   errors.NewServiceUnavailable("dashboard write refused"),
+			wantErr:        "failed to reconcile dashboards",
+			wantDashboards: true,
+			absent:         []client.Object{managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"), uiPlugin()},
+			kept:           []client.Object{managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := newTestScheme()
+			missing := func(kind string) bool { return slices.Contains(tt.noMatch, kind) }
+			dashboardApplies, dashboardLists := 0, 0
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(append([]client.Object{hubStackAODC(tt.vars...)}, tt.objs...)...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+						kind := applyKind(obj)
+						if missing(kind) {
+							return persesNoKindMatch(kind)
+						}
+						if kind == "PersesDashboard" {
+							// Count the write but skip it: the fake client cannot re-apply a dashboard.
+							dashboardApplies++
+							return tt.dashboardErr
+						}
+						if kind == "PersesDatasource" && tt.datasourceErr != nil {
+							return tt.datasourceErr
+						}
+						return c.Apply(ctx, obj, opts...)
+					},
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if _, ok := obj.(*persesv1.PersesDashboard); ok && tt.deleteErr != nil {
+							return tt.deleteErr
+						}
+						return c.Delete(ctx, obj, opts...)
+					},
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if gvk, err := c.GroupVersionKindFor(obj); err == nil && missing(gvk.Kind) {
+							return persesNoKindMatch(gvk.Kind)
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, ok := list.(*persesv1.PersesDashboardList); ok {
+							dashboardLists++
+						}
+						if gvk, err := c.GroupVersionKindFor(list); err == nil && missing(strings.TrimSuffix(gvk.Kind, "List")) {
+							return persesNoKindMatch(strings.TrimSuffix(gvk.Kind, "List"))
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).Build()
+			keptVersions := make([]string, len(tt.kept))
+			for i, obj := range tt.kept {
+				require.True(t, exists(t, c, obj), "%T %s/%s must exist before the pass", obj, obj.GetNamespace(), obj.GetName())
+				keptVersions[i] = obj.GetResourceVersion()
+			}
+
+			var logs []string
+			r := &DefaultHubStackReconciler{
+				Client:      c,
+				Log:         funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}),
+				Scheme:      scheme,
+				watchedGVKs: allGVKsRegistered(),
+			}
+			result, err := r.Reconcile(t.Context(), reconcile.Request{})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.NotErrorIs(t, err, cooresource.ErrPersesAPINotReady)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 10*time.Second, result.RequeueAfter)
+				assert.Contains(t, logs, `"level"=0 "msg"="waiting for Perses API" "reason"="`+tt.wantReason+`"`)
+			}
+			if tt.wantDashboards {
+				assert.Positive(t, dashboardApplies, "the pass must apply dashboards")
+			} else {
+				assert.Zero(t, dashboardApplies, "no dashboard write while waiting")
+			}
+			if tt.noDashboardList {
+				assert.Zero(t, dashboardLists, "no dashboard List while the dashboard CRD is missing or being deleted")
+			}
+
+			for _, obj := range tt.absent {
+				assert.False(t, exists(t, c, obj), "%T %s/%s must not exist", obj, obj.GetNamespace(), obj.GetName())
+			}
+			for i, obj := range tt.kept {
+				if assert.True(t, exists(t, c, obj), "%T %s/%s must stay", obj, obj.GetNamespace(), obj.GetName()) {
+					assert.Equal(t, keptVersions[i], obj.GetResourceVersion(), "%T %s/%s must not change", obj, obj.GetNamespace(), obj.GetName())
+				}
+			}
+			for _, obj := range tt.present {
+				assert.True(t, exists(t, c, obj), "%T %s/%s must exist", obj, obj.GetNamespace(), obj.GetName())
+			}
+		})
+	}
+}
+
+// TestReconcile_PrunedDashboardStillReconcilesOtherResources checks a pass whose
+// first dashboard apply comes back without content. The pass stops applying
+// dashboards, but it cleans up orphans with the full desired set and still
+// applies the datasources.
+func TestReconcile_PrunedDashboardStillReconcilesOtherResources(t *testing.T) {
+	scheme := newTestScheme()
+	aodc := hubStackAODC(
+		addonv1beta1.CustomizedVariable{Name: addon.KeyRightSizingDelegated, Value: "true"},
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformNamespaceRightSizing, Value: "enabled"},
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformVirtualizationRightSizing, Value: "enabled"},
+	)
+	orphan := managedDashboard(addoncfg.AnalyticsNamespace, "acm-rs-pod-overview")
+	// Desired, and applied after the namespace dashboard.
+	laterDesired := managedDashboard(addoncfg.AnalyticsNamespace, "acm-rightsizing-vm-overestimation")
+	pruned := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(aodc, persesDashboardCRD(), persesDatasourceCRD(), orphan, laterDesired).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				u, ok := obj.(interface {
+					GetKind() string
+					UnstructuredContent() map[string]any
+				})
+				if !ok || u.GetKind() != "PersesDashboard" {
+					return c.Apply(ctx, obj, opts...)
+				}
+				unstructured.RemoveNestedField(u.UnstructuredContent(), "spec", "variables")
+				unstructured.RemoveNestedField(u.UnstructuredContent(), "spec", "panels")
+				pruned++
+				return nil
+			},
+		}).Build()
+	r := &DefaultHubStackReconciler{Client: c, Log: logr.Discard(), Scheme: scheme, watchedGVKs: allGVKsRegistered()}
+
+	result, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, result.RequeueAfter)
+	assert.Equal(t, 1, pruned, "the pass must stop at the first pruned dashboard")
+	assert.True(t, exists(t, c, managedDashboard(addoncfg.AnalyticsNamespace, laterDesired.Name)),
+		"a desired dashboard after the pruned one must not be cleaned up")
+	assert.False(t, exists(t, c, managedDashboard(addoncfg.AnalyticsNamespace, orphan.Name)), "the orphan must be deleted")
+	assert.True(t, exists(t, c, managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource")),
+		"the datasource must be applied")
+}
+
 func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 	scheme := newTestScheme()
 	aodc := &addonv1beta1.AddOnDeploymentConfig{
@@ -479,7 +871,7 @@ func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(aodc, persesDashboardCRDWithoutWebhook()).Build()
+		WithObjects(aodc, persesDashboardCRDWithoutWebhook(), persesDatasourceCRD()).Build()
 
 	var logs []string
 	r := &DefaultHubStackReconciler{
@@ -551,7 +943,7 @@ func TestReconcile_IncidentDetectionInstallsCOOOnHub(t *testing.T) {
 		},
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(aodc, persesDashboardCRD()).Build()
+		WithObjects(aodc, persesDashboardCRD(), persesDatasourceCRD()).Build()
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,

@@ -257,13 +257,73 @@ func TestReconcileCOOOperatorCatalogSource(t *testing.T) {
 	}
 }
 
-func TestCheckDashboardWriteReadiness(t *testing.T) {
+func TestGetPersesCRD(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
 
+	tests := []struct {
+		name     string
+		present  bool  // the API reader holds the CRD
+		deleting bool  // the CRD has a deletion timestamp
+		readErr  error // the API reader returns this error instead of the CRD
+		wait     bool  // the caller retries after a delay
+	}{
+		{name: "CRD present", present: true},
+		{name: "CRD missing", wait: true},
+		{name: "CRD read forbidden", readErr: errors.NewForbidden(apiextensionsv1.Resource("customresourcedefinitions"), "perses", assert.AnError)},
+		{name: "CRD being deleted", present: true, deleting: true, wait: true},
+	}
+	for _, tt := range tests {
+		for _, crdName := range []string{persesDashboardCRDName, persesDatasourceCRDName} {
+			t.Run(tt.name+"/"+crdName, func(t *testing.T) {
+				apiReader := fake.NewClientBuilder().WithScheme(scheme)
+				if tt.present {
+					crd := &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: crdName}}
+					if tt.deleting {
+						crd.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+						crd.Finalizers = []string{"test.perses.dev/keep"}
+					}
+					apiReader = apiReader.WithObjects(crd)
+				}
+				if tt.readErr != nil {
+					apiReader = apiReader.WithInterceptorFuncs(interceptor.Funcs{
+						Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+							return tt.readErr
+						},
+					})
+				}
+				r := &HubResourceReconciler{
+					// The CRD is only in the API reader: the read must not use the cache.
+					Client:    fake.NewClientBuilder().WithScheme(scheme).Build(),
+					APIReader: apiReader.Build(),
+					Logger:    logr.Discard(),
+				}
+
+				crd, err := r.getPersesCRD(t.Context(), crdName)
+				switch {
+				case tt.wait:
+					require.ErrorIs(t, err, ErrPersesAPINotReady)
+					require.ErrorContains(t, err, crdName)
+					assert.Nil(t, crd)
+				case tt.readErr != nil:
+					// A read error other than NotFound is a reconcile error, not a wait.
+					require.ErrorIs(t, err, tt.readErr)
+					require.NotErrorIs(t, err, ErrPersesAPINotReady)
+					assert.Nil(t, crd)
+				default:
+					require.NoError(t, err)
+					require.NotNil(t, crd)
+					assert.Equal(t, crdName, crd.Name)
+				}
+			})
+		}
+	}
+}
+
+func TestCheckDashboardWriteReadiness(t *testing.T) {
 	dashboardCRD := func(conversion *apiextensionsv1.CustomResourceConversion, versions ...apiextensionsv1.CustomResourceDefinitionVersion) *apiextensionsv1.CustomResourceDefinition {
 		return &apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: "persesdashboards.perses.dev"},
+			ObjectMeta: metav1.ObjectMeta{Name: persesDashboardCRDName},
 			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 				Versions:   versions,
 				Conversion: conversion,
@@ -277,20 +337,12 @@ func TestCheckDashboardWriteReadiness(t *testing.T) {
 	webhook := &apiextensionsv1.CustomResourceConversion{Strategy: apiextensionsv1.WebhookConverter}
 	none := &apiextensionsv1.CustomResourceConversion{Strategy: apiextensionsv1.NoneConverter}
 
-	deleting := dashboardCRD(webhook, v1alpha1, v1alpha2Storage)
-	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	deleting.Finalizers = []string{"test.perses.dev/keep"}
-
 	tests := []struct {
-		name    string
-		crd     *apiextensionsv1.CustomResourceDefinition
-		readErr error // the API reader returns this error instead of the CRD
-		ready   bool  // dashboard writes may start
-		wait    bool  // the caller retries after a delay
+		name  string
+		crd   *apiextensionsv1.CustomResourceDefinition
+		ready bool // dashboard writes may start
+		wait  bool // the caller retries after a delay
 	}{
-		{name: "CRD missing", wait: true},
-		{name: "CRD read forbidden", readErr: errors.NewForbidden(apiextensionsv1.Resource("customresourcedefinitions"), "persesdashboards.perses.dev", assert.AnError)},
-		{name: "CRD being deleted", crd: deleting, wait: true},
 		{name: "v1alpha1 not served", crd: dashboardCRD(webhook, v1alpha1Unserved, v1alpha2Storage)},
 		{name: "v1alpha1 removed", crd: dashboardCRD(webhook, v1alpha2Storage)},
 		{name: "v1alpha1 is the storage version", crd: dashboardCRD(nil, v1alpha1Storage), ready: true},
@@ -300,34 +352,13 @@ func TestCheckDashboardWriteReadiness(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			apiReader := fake.NewClientBuilder().WithScheme(scheme)
-			if tt.crd != nil {
-				apiReader = apiReader.WithObjects(tt.crd)
-			}
-			if tt.readErr != nil {
-				apiReader = apiReader.WithInterceptorFuncs(interceptor.Funcs{
-					Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-						return tt.readErr
-					},
-				})
-			}
-			r := &HubResourceReconciler{
-				// The CRD is only in the API reader: the check must not read it from the cache.
-				Client:    fake.NewClientBuilder().WithScheme(scheme).Build(),
-				APIReader: apiReader.Build(),
-				Logger:    logr.Discard(),
-			}
-
-			err := r.checkDashboardWriteReadiness(t.Context())
+			err := checkDashboardWriteReadiness(tt.crd)
 			switch {
 			case tt.ready:
 				require.NoError(t, err)
 			case tt.wait:
 				require.ErrorIs(t, err, ErrPersesAPINotReady)
-			case tt.readErr != nil:
-				// A read error other than NotFound is a reconcile error, not a wait.
-				require.ErrorIs(t, err, tt.readErr)
-				require.NotErrorIs(t, err, ErrPersesAPINotReady)
+				require.ErrorContains(t, err, persesDashboardCRDName)
 			default:
 				require.ErrorIs(t, err, errPersesWriteVersionNotServed)
 				require.NotErrorIs(t, err, ErrPersesAPINotReady)
