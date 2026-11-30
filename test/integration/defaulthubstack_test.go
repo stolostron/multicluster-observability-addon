@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,9 +12,11 @@ import (
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	persesv1 "github.com/perses/perses-operator/api/v1alpha1"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	uiplugin "github.com/rhobs/observability-operator/pkg/apis/uiplugin/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	addonmetrics "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/defaulthubstack"
 	cooresource "github.com/stolostron/multicluster-observability-addon/internal/coo/resource"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +29,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -85,6 +90,8 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 	ctx := t.Context()
 
 	setupTestNamespace(ctx, t, testEnv.K8sClient, addoncfg.InstallNamespace)
+	addonmetrics.RightSizingRecommendationEnabled.Reset()
+	t.Cleanup(addonmetrics.RightSizingRecommendationEnabled.Reset)
 	startDefaultHubStackManager(ctx, t, testEnv)
 
 	// 1. Create cardinality rules ConfigMap (watched with builder.OnlyMetadata, read via APIReader)
@@ -140,6 +147,10 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 		}
 		return sub.Spec != nil && sub.Spec.Channel == addoncfg.CooSubscriptionChannel
 	}, 15*time.Second, 200*time.Millisecond, "expected COO Subscription, OperatorGroup, and analytics Namespace to be provisioned")
+
+	// The right-sizing gauge follows the AODC: delegated, namespace on, virtualization on by MCOA's fallback
+	// for a missing key, workload and pod off.
+	requireRightSizingGauge(t, map[string]float64{"namespace": 1, "virtualization": 1, "workload": 0, "pod": 0})
 
 	// 4. Verify UIPlugin, PersesDatasources, and PersesDashboards (including cardinality and analytics dashboards)
 	var initialUIPluginUID types.UID
@@ -277,4 +288,24 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 			return d.Name == userDashboard.Name
 		})
 	}, 20*time.Second, 250*time.Millisecond, "expected all MCOA-managed hub resources to be cleaned up and user dashboard preserved")
+
+	// Without the delegation key, every kind reads 0.
+	requireRightSizingGauge(t, map[string]float64{"namespace": 0, "virtualization": 0, "workload": 0, "pod": 0})
+}
+
+// requireRightSizingGauge waits until crmetrics.Registry, the registry the manager's /metrics serves, holds
+// exactly the 4 acm_rightsizing_recommendation_enabled series with want's values. Reading the registry, not
+// the GaugeVec, fails when the gauge is not registered or a kind's series is missing.
+func requireRightSizingGauge(t *testing.T, want map[string]float64) {
+	t.Helper()
+	var expected strings.Builder
+	expected.WriteString("# HELP acm_rightsizing_recommendation_enabled Whether a right-sizing recommendation kind is enabled on the hub (1) or disabled (0).\n")
+	expected.WriteString("# TYPE acm_rightsizing_recommendation_enabled gauge\n")
+	for _, kind := range []string{"namespace", "pod", "virtualization", "workload"} {
+		fmt.Fprintf(&expected, "acm_rightsizing_recommendation_enabled{kind=%q} %g\n", kind, want[kind])
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.NoError(c, testutil.GatherAndCompare(crmetrics.Registry, strings.NewReader(expected.String()),
+			"acm_rightsizing_recommendation_enabled"))
+	}, 15*time.Second, 200*time.Millisecond, "expected acm_rightsizing_recommendation_enabled %v", want)
 }

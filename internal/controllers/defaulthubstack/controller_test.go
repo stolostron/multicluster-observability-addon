@@ -8,9 +8,11 @@ import (
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	persesv1 "github.com/perses/perses-operator/api/v1alpha1"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	uiplugin "github.com/rhobs/observability-operator/pkg/apis/uiplugin/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	addonmetrics "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
 	cooresource "github.com/stolostron/multicluster-observability-addon/internal/coo/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -405,4 +407,207 @@ func TestReconcile_InvalidSubscriptionChannel_ReturnsTerminalError(t *testing.T)
 	require.Error(t, err)
 	require.ErrorIs(t, err, reconcile.TerminalError(nil))
 	require.ErrorIs(t, err, addoncfg.ErrInvalidSubscriptionChannel)
+}
+
+// rightSizingKinds is the order of the values passed to assertRightSizingGauge.
+var rightSizingKinds = []string{"namespace", "virtualization", "workload", "pod"}
+
+func rightSizingDelegated(value string) addonv1beta1.CustomizedVariable {
+	return addonv1beta1.CustomizedVariable{Name: addon.KeyRightSizingDelegated, Value: value}
+}
+
+// rightSizingKindVars sets the key of every right-sizing kind to value.
+func rightSizingKindVars(value string) []addonv1beta1.CustomizedVariable {
+	return []addonv1beta1.CustomizedVariable{
+		{Name: addon.KeyPlatformNamespaceRightSizing, Value: value},
+		{Name: addon.KeyPlatformVirtualizationRightSizing, Value: value},
+		{Name: addon.KeyPlatformWorkloadRightSizing, Value: value},
+		{Name: addon.KeyPlatformPodRightSizing, Value: value},
+	}
+}
+
+func rightSizingAllOnVars() []addonv1beta1.CustomizedVariable {
+	return append([]addonv1beta1.CustomizedVariable{rightSizingDelegated("true")}, rightSizingKindVars("enabled")...)
+}
+
+func rightSizingAODC(vars ...addonv1beta1.CustomizedVariable) *addonv1beta1.AddOnDeploymentConfig {
+	return &addonv1beta1.AddOnDeploymentConfig{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      addoncfg.Name,
+			Namespace: addoncfg.InstallNamespace,
+		},
+		Spec: addonv1beta1.AddOnDeploymentConfigSpec{
+			CustomizedVariables: vars,
+		},
+	}
+}
+
+// newRightSizingGaugeReconciler resets the gauge and builds the reconciler on a fake client holding objs.
+func newRightSizingGaugeReconciler(t *testing.T, objs ...client.Object) (*DefaultHubStackReconciler, client.Client) {
+	t.Helper()
+	addonmetrics.RightSizingRecommendationEnabled.Reset()
+	t.Cleanup(addonmetrics.RightSizingRecommendationEnabled.Reset)
+
+	scheme := newTestScheme()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	return &DefaultHubStackReconciler{
+		Client:      fakeClient,
+		Log:         logr.Discard(),
+		Scheme:      scheme,
+		watchedGVKs: allGVKsRegistered(),
+	}, fakeClient
+}
+
+// assertRightSizingGauge checks the gauge for namespace, virtualization, workload and pod, in that order.
+// It counts the series before reading them: WithLabelValues creates a missing series at 0, so a count
+// taken after the reads would always be 4.
+func assertRightSizingGauge(t *testing.T, want ...float64) {
+	t.Helper()
+	require.Len(t, want, len(rightSizingKinds))
+	require.Equal(t, len(rightSizingKinds), testutil.CollectAndCount(addonmetrics.RightSizingRecommendationEnabled))
+	for i, kind := range rightSizingKinds {
+		got := testutil.ToFloat64(addonmetrics.RightSizingRecommendationEnabled.WithLabelValues(kind))
+		assert.InDelta(t, want[i], got, 0.001, "kind %s", kind)
+	}
+}
+
+// updateAODC replaces the spec of the MCOA AddOnDeploymentConfig.
+func updateAODC(t *testing.T, c client.Client, spec addonv1beta1.AddOnDeploymentConfigSpec) {
+	t.Helper()
+	aodc := &addonv1beta1.AddOnDeploymentConfig{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: addoncfg.InstallNamespace, Name: addoncfg.Name}, aodc))
+	aodc.Spec = spec
+	require.NoError(t, c.Update(t.Context(), aodc))
+}
+
+// invalidProxyConfig is rejected by addon.BuildOptions, as in TestReconcile_BuildOptionsError_ReturnsTerminalError.
+var invalidProxyConfig = addonv1beta1.ProxyConfig{HTTPProxy: "http://invalid proxy url with spaces"}
+
+// MCOA's own default for missing kind keys: namespace and virtualization on, workload and pod off.
+func TestReconcile_RightSizingGauge_MCOAFallbackWithoutKindKeys(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingDelegated("true")))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 1, 1, 0, 0)
+}
+
+func TestReconcile_RightSizingGauge_NoDelegationKey(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingKindVars("enabled")...))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 0, 0, 0)
+}
+
+func TestReconcile_RightSizingGauge_AllOn(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingAllOnVars()...))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 1, 1, 1, 1)
+}
+
+// rightSizingDelegated=false is only written while the MCO CR is being deleted.
+func TestReconcile_RightSizingGauge_NotDelegated(t *testing.T) {
+	vars := append([]addonv1beta1.CustomizedVariable{rightSizingDelegated("false")}, rightSizingKindVars("enabled")...)
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(vars...))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 0, 0, 0)
+}
+
+func TestReconcile_RightSizingGauge_NamespaceOff(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(
+		rightSizingDelegated("true"),
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformNamespaceRightSizing, Value: "disabled"},
+	))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 1, 0, 0)
+}
+
+// With the other rows, this gives every kind its own pattern of values, so a swapped kind label fails a test.
+func TestReconcile_RightSizingGauge_WorkloadOnly(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(
+		rightSizingDelegated("true"),
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformNamespaceRightSizing, Value: "disabled"},
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformVirtualizationRightSizing, Value: "disabled"},
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformWorkloadRightSizing, Value: "enabled"},
+		addonv1beta1.CustomizedVariable{Name: addon.KeyPlatformPodRightSizing, Value: "disabled"},
+	))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 0, 1, 0)
+}
+
+func TestReconcile_RightSizingGauge_NoAODC(t *testing.T) {
+	r, _ := newRightSizingGaugeReconciler(t)
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 0, 0, 0)
+}
+
+func TestReconcile_RightSizingGauge_TurnedOff(t *testing.T) {
+	r, c := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingAllOnVars()...))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 1, 1, 1, 1)
+
+	updateAODC(t, c, addonv1beta1.AddOnDeploymentConfigSpec{
+		CustomizedVariables: append([]addonv1beta1.CustomizedVariable{rightSizingDelegated("true")}, rightSizingKindVars("disabled")...),
+	})
+	_, err = r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 0, 0, 0, 0)
+}
+
+// The gauge is set before the COO check, so a COO problem does not stop it.
+func TestReconcile_RightSizingGauge_WrongCOOChannel(t *testing.T) {
+	invalidSub := &operatorsv1alpha1.Subscription{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      addoncfg.CooSubscriptionName,
+			Namespace: addoncfg.CooSubscriptionNamespace,
+		},
+		Spec: &operatorsv1alpha1.SubscriptionSpec{
+			Channel: "unsupported-channel",
+		},
+	}
+	r, _ := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingAllOnVars()...), invalidSub)
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.ErrorIs(t, err, addoncfg.ErrInvalidSubscriptionChannel)
+	assertRightSizingGauge(t, 1, 1, 1, 1)
+}
+
+// A new pod whose first AODC is invalid has no series: Reconcile returns before setting the gauge.
+func TestReconcile_RightSizingGauge_BadAODCNewPod(t *testing.T) {
+	aodc := rightSizingAODC()
+	aodc.Spec.ProxyConfig = invalidProxyConfig
+	r, _ := newRightSizingGaugeReconciler(t, aodc)
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.ErrorIs(t, err, addoncfg.ErrInvalidProxyURL)
+	// No other call on the vector: WithLabelValues would create the series.
+	assert.Equal(t, 0, testutil.CollectAndCount(addonmetrics.RightSizingRecommendationEnabled))
+}
+
+// An invalid AODC keeps the last value. The invalid AODC has no right-sizing keys, so a gauge set from
+// its options would read 0.
+func TestReconcile_RightSizingGauge_BadAODCKeepsLastValue(t *testing.T) {
+	r, c := newRightSizingGaugeReconciler(t, rightSizingAODC(rightSizingAllOnVars()...))
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{})
+	require.NoError(t, err)
+	assertRightSizingGauge(t, 1, 1, 1, 1)
+
+	updateAODC(t, c, addonv1beta1.AddOnDeploymentConfigSpec{ProxyConfig: invalidProxyConfig})
+	_, err = r.Reconcile(t.Context(), reconcile.Request{})
+	require.ErrorIs(t, err, addoncfg.ErrInvalidProxyURL)
+	assertRightSizingGauge(t, 1, 1, 1, 1)
 }

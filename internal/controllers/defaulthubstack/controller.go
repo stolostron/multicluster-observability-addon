@@ -13,6 +13,8 @@ import (
 	uiplugin "github.com/rhobs/observability-operator/pkg/apis/uiplugin/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	addonmetrics "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
+	"github.com/stolostron/multicluster-observability-addon/internal/analytics/rightsizing"
 	chandlers "github.com/stolostron/multicluster-observability-addon/internal/coo/handlers"
 	cooresource "github.com/stolostron/multicluster-observability-addon/internal/coo/resource"
 	corev1 "k8s.io/api/core/v1"
@@ -118,6 +120,9 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		}
 	}
 
+	// Before the COO check, so a COO problem does not leave a stale value.
+	recordRightSizingRecommendationEnabled(opts.Platform.AnalyticsOptions.RightSizing)
+
 	reader := client.Reader(r.Client)
 	if r.APIReader != nil {
 		reader = r.APIReader
@@ -153,6 +158,24 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// recordRightSizingRecommendationEnabled sets the acm_rightsizing_recommendation_enabled gauge for all 4
+// right-sizing kinds. A kind is enabled only while MCO delegates right-sizing to MCOA. Every kind is always
+// set, so a hub with a kind off still reports 0 for it and stays in the base of the Telemetry queries.
+func recordRightSizingRecommendationEnabled(rs addon.RightSizingOptions) {
+	for kind, on := range map[string]bool{
+		rightsizing.NamespaceKind:      rs.Delegated && rs.NamespaceEnabled,
+		rightsizing.VirtualizationKind: rs.Delegated && rs.VirtualizationEnabled,
+		rightsizing.WorkloadKind:       rs.Delegated && rs.WorkloadEnabled,
+		rightsizing.PodKind:            rs.Delegated && rs.PodEnabled,
+	} {
+		v := 0.0
+		if on {
+			v = 1
+		}
+		addonmetrics.RightSizingRecommendationEnabled.WithLabelValues(kind).Set(v)
+	}
 }
 
 func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, features cooresource.HubStackFeatures) bool {

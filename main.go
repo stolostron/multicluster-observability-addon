@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	addonmetrics "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
 	addonctrl "github.com/stolostron/multicluster-observability-addon/internal/controllers/addon"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/defaulthubstack"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/resourcecreator"
@@ -34,8 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
-
-	_ "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
 )
 
 var scheme = addoncfg.NewScheme()
@@ -198,6 +197,11 @@ func runControllers(ctx context.Context, kubeConfig *rest.Config) error {
 
 	if err = defaulthubstack.SetupWithManager(sharedMgr, logger); err != nil {
 		return fmt.Errorf("unable to create COO hub resource controller: %w", err)
+	}
+
+	// Count, per right-sizing kind, the managed clusters whose addon ManifestWork holds the kind's rule.
+	if _, err = addonmetrics.RegisterRightSizingClustersCollector(sharedMgr.GetCache(), logger.WithName("rightsizing-clusters")); err != nil {
+		return fmt.Errorf("unable to register the right-sizing cluster count collector: %w", err)
 	}
 
 	go func() {
