@@ -50,17 +50,19 @@ func buildOpts(t *testing.T, cv []addonapiv1beta1.CustomizedVariable) addon.Opti
 func reconcileHubResources(t *testing.T, cv []addonapiv1beta1.CustomizedVariable) client.Client {
 	t.Helper()
 
-	crd := &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "persesdashboards.perses.dev"},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
-				{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
+	persesCRD := func(name string) *apiextensionsv1.CustomResourceDefinition {
+		return &apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
+					{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
+				},
 			},
-		},
+		}
 	}
 	k8s := fake.NewClientBuilder().
 		WithScheme(addoncfg.NewScheme()).
-		WithObjects(crd).
+		WithObjects(persesCRD("persesdashboards.perses.dev"), persesCRD("persesdatasources.perses.dev")).
 		Build()
 
 	reconciler := &cooresource.HubResourceReconciler{
