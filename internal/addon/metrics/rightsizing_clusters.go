@@ -26,10 +26,10 @@ import (
 
 // rightSizingRuleKinds maps each right-sizing PrometheusRule name to its kind label value.
 var rightSizingRuleKinds = map[string]string{
-	rightsizing.NamespacePrometheusRuleName:      "namespace",
-	rightsizing.VirtualizationPrometheusRuleName: "virtualization",
-	rightsizing.WorkloadPrometheusRuleName:       "workload",
-	rightsizing.PodPrometheusRuleName:            "pod",
+	rightsizing.NamespacePrometheusRuleName:      rightsizing.NamespaceKind,
+	rightsizing.VirtualizationPrometheusRuleName: rightsizing.VirtualizationKind,
+	rightsizing.WorkloadPrometheusRuleName:       rightsizing.WorkloadKind,
+	rightsizing.PodPrometheusRuleName:            rightsizing.PodKind,
 }
 
 // All 4 rule names start with this prefix; it skips the JSON decode for every other manifest.

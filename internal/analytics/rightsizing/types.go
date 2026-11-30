@@ -44,6 +44,16 @@ const (
 	DefaultEvaluationInterval1d = "15m"
 )
 
+// Right-sizing kinds: the kind label values of the Telemetry metrics acm_rightsizing_recommendation_enabled
+// and acm_rightsizing_recommendation_managed_clusters. The MCO Telemetry rule and the CMO Telemetry allowlist
+// list the same 4 values, so a new kind needs a change there too.
+const (
+	NamespaceKind      = "namespace"
+	VirtualizationKind = "virtualization"
+	WorkloadKind       = "workload"
+	PodKind            = "pod"
+)
+
 // RSLabelFilter represents label filtering criteria for right-sizing
 type RSLabelFilter struct {
 	LabelName         string   `json:"labelName"`

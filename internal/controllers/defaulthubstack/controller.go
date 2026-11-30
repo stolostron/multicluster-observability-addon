@@ -14,6 +14,7 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	addonmetrics "github.com/stolostron/multicluster-observability-addon/internal/addon/metrics"
+	"github.com/stolostron/multicluster-observability-addon/internal/analytics/rightsizing"
 	chandlers "github.com/stolostron/multicluster-observability-addon/internal/coo/handlers"
 	cooresource "github.com/stolostron/multicluster-observability-addon/internal/coo/resource"
 	corev1 "k8s.io/api/core/v1"
@@ -164,10 +165,10 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 // set, so a hub with a kind off still reports 0 for it and stays in the base of the Telemetry queries.
 func recordRightSizingRecommendationEnabled(rs addon.RightSizingOptions) {
 	for kind, on := range map[string]bool{
-		"namespace":      rs.Delegated && rs.NamespaceEnabled,
-		"virtualization": rs.Delegated && rs.VirtualizationEnabled,
-		"workload":       rs.Delegated && rs.WorkloadEnabled,
-		"pod":            rs.Delegated && rs.PodEnabled,
+		rightsizing.NamespaceKind:      rs.Delegated && rs.NamespaceEnabled,
+		rightsizing.VirtualizationKind: rs.Delegated && rs.VirtualizationEnabled,
+		rightsizing.WorkloadKind:       rs.Delegated && rs.WorkloadEnabled,
+		rightsizing.PodKind:            rs.Delegated && rs.PodEnabled,
 	} {
 		v := 0.0
 		if on {
