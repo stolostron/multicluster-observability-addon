@@ -4,19 +4,78 @@ import (
 	"encoding/json"
 	"testing"
 
+	dashboard "github.com/perses/spec/go/dashboard"
 	"github.com/perses/spec/go/dashboard/variable"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// panelPromQL returns the PromQL expression of every query of the panel with
+// the given display name, in query order. Asserting on a specific query keeps
+// unrelated dashboard content (for example the hidden Guest os query, which
+// also matches guest_os_name) from satisfying a whole-dashboard check.
+func panelPromQL(t *testing.T, spec dashboard.Spec, panelName string) []string {
+	t.Helper()
+
+	var tablePanel *dashboard.Panel
+	for _, candidate := range spec.Panels {
+		if candidate.Spec.Display != nil && candidate.Spec.Display.Name == panelName {
+			tablePanel = candidate
+			break
+		}
+	}
+	require.NotNil(t, tablePanel, "panel %q not found", panelName)
+
+	expressions := make([]string, 0, len(tablePanel.Spec.Queries))
+	for _, panelQuery := range tablePanel.Spec.Queries {
+		rawPluginSpec, err := json.Marshal(panelQuery.Spec.Plugin.Spec)
+		require.NoError(t, err)
+		var prometheusQuery struct {
+			Query string `json:"query"`
+		}
+		require.NoError(t, json.Unmarshal(rawPluginSpec, &prometheusQuery))
+		expressions = append(expressions, prometheusQuery.Query)
+	}
+	return expressions
+}
+
 func TestBuildVMInventory(t *testing.T) {
-	_, err := BuildVMInventory("test-project", "test-datasource")
+	b, err := BuildVMInventory("test-project", "test-datasource")
 	require.NoError(t, err)
+
+	spec := b.Dashboard.Spec
+	// Main inventory table only; the panic device is a column in it.
+	require.Len(t, spec.Layouts, 1, "expected a single inventory group")
+
+	raw, err := json.Marshal(spec)
+	require.NoError(t, err)
+	// The panic device column covers all VMs, not only Windows ones.
+	assert.NotContains(t, string(raw), `os=~\"windows.*\"`)
+	assert.NotContains(t, string(raw), `guest_os_name=~\"(?i).*windows.*\"`)
+	// The main inventory table carries a Panic Device column (like Guest Agent).
+	assert.Contains(t, string(raw), `"header":"Panic Device"`)
+	// The column is fed by a query that carries has_panic_device for every
+	// running VMI.
+	assert.Contains(t, string(raw), `sum by (cluster, namespace, name, has_panic_device)(`)
+	// The evictable/outdated query must not carry has_panic_device anymore.
+	assert.Contains(t, string(raw), `sum by (cluster,namespace,name,outdated ,evictable) (`)
+	// Query 4 feeds the "value #4" Guest Agent column: it detects
+	// agent-reported guest OS info, which the QEMU guest agent provides on
+	// both Linux and Windows.
+	queries := panelPromQL(t, spec, "Virtual Machines Inventory")
+	require.Len(t, queries, 14, "inventory table query count")
+	assert.Contains(t, queries[3], `guest_os_name!=""`)
 }
 
 func TestBuildVMUtilization(t *testing.T) {
-	_, err := BuildVMUtilization("test-project", "test-datasource")
+	b, err := BuildVMUtilization("test-project", "test-datasource")
 	require.NoError(t, err)
+
+	// Query 18 feeds the "value #18" Guest Agent column: it detects
+	// agent-reported guest OS info, mirroring the inventory table.
+	queries := panelPromQL(t, b.Dashboard.Spec, "Virtual Machines Utilization")
+	require.Len(t, queries, 18, "utilization table query count")
+	assert.Contains(t, queries[17], `guest_os_name!=""`)
 }
 
 func TestBuildVMServiceLevel(t *testing.T) {
@@ -45,8 +104,23 @@ func TestBuildSingleClusterView(t *testing.T) {
 }
 
 func TestBuildSingleVMView(t *testing.T) {
-	_, err := BuildSingleVMView("test-project", "test-datasource")
+	b, err := BuildSingleVMView("test-project", "test-datasource")
 	require.NoError(t, err)
+
+	raw, err := json.Marshal(b.Dashboard.Spec)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "has_panic_device", "single VM view should surface the panic device label")
+	assert.Contains(t, string(raw), "Panic Device")
+	// The row covers all VMs, not only Windows ones.
+	assert.Contains(t, string(raw), `has_panic_device!=\"\"`)
+	assert.NotContains(t, string(raw), `os=~\"windows.*\"`)
+	assert.NotContains(t, string(raw), `guest_os_name=~\"(?i).*windows.*\"`)
+	// The Guest Agent row mirrors the inventory table's column: it reports
+	// whether the QEMU guest agent has reported guest OS info, with
+	// "Not Reporting" highlighted in red.
+	assert.Contains(t, string(raw), "Guest Agent")
+	assert.Contains(t, string(raw), "Not Reporting")
+	assert.Contains(t, string(raw), `"textColor":"#F2495C"`)
 }
 
 func TestBuildTopConsumers(t *testing.T) {
