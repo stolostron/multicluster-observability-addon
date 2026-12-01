@@ -13,6 +13,7 @@ import (
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	persesv1 "github.com/perses/perses-operator/api/v1alpha1"
+	persesv1alpha2 "github.com/perses/perses-operator/api/v1alpha2"
 	"github.com/perses/perses/go-sdk/dashboard"
 	specdatasource "github.com/perses/spec/go/datasource"
 	specplugin "github.com/perses/spec/go/plugin"
@@ -34,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -622,8 +624,19 @@ func toDashboardCR(builder dashboard.Builder, namespace string) persesv1.PersesD
 func runtimeObjectsToDashboardCRs(objs []runtime.Object, namespace string) ([]persesv1.PersesDashboard, error) {
 	var result []persesv1.PersesDashboard
 	for _, obj := range objs {
-		db, ok := obj.(*persesv1.PersesDashboard)
-		if !ok {
+		var db *persesv1.PersesDashboard
+		switch t := obj.(type) {
+		case *persesv1.PersesDashboard:
+			db = t
+		case *persesv1alpha2.PersesDashboard:
+			// community-mixins emits v1alpha2 PersesDashboards; convert them
+			// to the v1alpha1 CRs this reconciler applies on the hub.
+			db = &persesv1.PersesDashboard{}
+			if err := db.ConvertFrom(t); err != nil {
+				return nil, fmt.Errorf("failed to convert PersesDashboard %q from v1alpha2 to v1alpha1: %w", t.Name, err)
+			}
+			db.TypeMeta = metav1.TypeMeta{Kind: "PersesDashboard", APIVersion: "perses.dev/v1alpha1"}
+		default:
 			return nil, fmt.Errorf("%w: got %T", errUnexpectedObjectType, obj)
 		}
 		if db.Labels == nil {
