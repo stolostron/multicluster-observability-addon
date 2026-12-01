@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/thanos"
 	virt "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/virtualization"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,9 +50,22 @@ const (
 	ManagedByLabelValue = "mcoa-hub-resource-reconciler"
 
 	uiPluginName = "monitoring"
+
+	persesDashboardCRDName  = "persesdashboards.perses.dev"
+	persesDatasourceCRDName = "persesdatasources.perses.dev"
 )
 
 var errUnexpectedObjectType = stderrors.New("unexpected object type, expected *PersesDashboard")
+
+var errPersesWriteVersionNotServed = stderrors.New("write version is not served")
+
+// ErrPersesAPINotReady reports that the hub reconciler deferred Perses writes
+// that the API server cannot take yet: a Perses CRD is missing or being
+// deleted, a v1alpha1 dashboard write would lose its content, or a dashboard
+// apply response lost content. Reconcile returns it only after the rest of
+// the pass ran, so the caller retries after a delay instead of failing the
+// reconcile.
+var ErrPersesAPINotReady = stderrors.New("perses API not ready")
 
 var managedResourceLabels = map[string]string{
 	addoncfg.ManagedByK8sLabelKey: ManagedByLabelValue,
@@ -106,8 +121,8 @@ type HubResourceReconciler struct {
 }
 
 // reader returns APIReader when configured so reads on unwatched hub resources
-// (Namespace, OperatorGroup) bypass the informer cache. Falls back to Client
-// for unit tests that only wire a fake client.
+// bypass the informer cache. Falls back to Client for unit tests that only
+// wire a fake client.
 func (r *HubResourceReconciler) reader() client.Reader {
 	if r.APIReader != nil {
 		return r.APIReader
@@ -131,8 +146,6 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, hasCardinalityRul
 	features := EvaluateHubStackFeatures(r.Opts)
 	cooNeeded := features.PersesEnabled && canManageCOO
 
-	// Install COO first — Perses CRD conversion webhooks must be available
-	// before we can create/update dashboards and datasources.
 	if cooNeeded {
 		if err := r.reconcileCOOOperator(ctx, true); err != nil {
 			return fmt.Errorf("failed to reconcile COO operator: %w", err)
@@ -145,12 +158,26 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, hasCardinalityRul
 		}
 	}
 
-	if err := r.reconcileDashboards(ctx, hasCardinalityRules, features.IncidentDetectionEnabled); err != nil {
-		return fmt.Errorf("failed to reconcile dashboards: %w", err)
+	// A wait for the Perses API defers only the writes that the API server
+	// cannot take yet. The rest of the pass still runs, and the wait is
+	// returned at the end. Any other error stops the pass at once.
+	var wait error
+	if err := r.reconcileDashboards(ctx, features.PersesEnabled, hasCardinalityRules, features.IncidentDetectionEnabled); err != nil {
+		if !stderrors.Is(err, ErrPersesAPINotReady) {
+			return fmt.Errorf("failed to reconcile dashboards: %w", err)
+		}
+		wait = err
 	}
 
 	if err := r.reconcileDatasources(ctx, features.HasDashboards, features.HasAnalyticsDashboards); err != nil {
-		return fmt.Errorf("failed to reconcile datasources: %w", err)
+		if !stderrors.Is(err, ErrPersesAPINotReady) {
+			return fmt.Errorf("failed to reconcile datasources: %w", err)
+		}
+		// When both wait, report the dashboard wait: a fixed order keeps the
+		// logged reason the same on every pass.
+		if wait == nil {
+			wait = err
+		}
 	}
 
 	if err := r.reconcileUIPlugin(ctx, features.PersesEnabled, features.IncidentDetectionEnabled); err != nil {
@@ -173,6 +200,63 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, hasCardinalityRul
 		}
 	}
 
+	return wait
+}
+
+// getPersesCRD reads a Perses CRD from the API server, not from the cache. It
+// returns an error wrapping ErrPersesAPINotReady when the CRD is missing or
+// being deleted: the API server then rejects new resources of its kind. Any
+// other read error is returned without ErrPersesAPINotReady, so it fails the
+// reconcile.
+func (r *HubResourceReconciler) getPersesCRD(ctx context.Context, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := r.reader().Get(ctx, client.ObjectKey{Name: name}, crd); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: waiting for %s", ErrPersesAPINotReady, name)
+		}
+		return nil, fmt.Errorf("failed to get %s CRD: %w", name, err)
+	}
+	if crd.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("%w: %s is being deleted", ErrPersesAPINotReady, name)
+	}
+	return crd, nil
+}
+
+// checkDashboardWriteReadiness reports whether the API server keeps the
+// content of a v1alpha1 PersesDashboard write, the version this reconciler
+// writes. It returns:
+//   - an error wrapping errPersesWriteVersionNotServed when the CRD does not
+//     serve v1alpha1, or no longer lists it. This error fails the reconcile.
+//   - otherwise nil when v1alpha1 is the storage version, or when the CRD
+//     sets webhook conversion. A webhook that is set but not serving also
+//     passes: the dashboard apply then fails with a conversion error, which
+//     fails the reconcile.
+//   - otherwise an error wrapping ErrPersesAPINotReady when the CRD stores
+//     another version and does not set webhook conversion. OLM leaves the CRD
+//     this way after it removes the COO CSV. The API server would accept the
+//     write and drop the content that the storage version keeps at other
+//     paths.
+//
+// The caller reads the CRD with getPersesCRD, which handles a CRD that is
+// missing or being deleted.
+func checkDashboardWriteReadiness(crd *apiextensionsv1.CustomResourceDefinition) error {
+	writeVersion := persesv1.GroupVersion.Version
+	if !slices.ContainsFunc(crd.Spec.Versions, func(version apiextensionsv1.CustomResourceDefinitionVersion) bool {
+		return version.Name == writeVersion && version.Served
+	}) {
+		return fmt.Errorf("%s version %s: %w", crd.Name, writeVersion, errPersesWriteVersionNotServed)
+	}
+	if slices.ContainsFunc(crd.Spec.Versions, func(version apiextensionsv1.CustomResourceDefinitionVersion) bool {
+		return version.Name == writeVersion && version.Storage
+	}) {
+		return nil
+	}
+
+	// With conversion disabled, the API server can accept writes and prune
+	// dashboard content that lives at different paths in the storage version.
+	if crd.Spec.Conversion == nil || crd.Spec.Conversion.Strategy != apiextensionsv1.WebhookConverter {
+		return fmt.Errorf("%w: waiting for %s to configure webhook conversion for %s writes", ErrPersesAPINotReady, crd.Name, writeVersion)
+	}
 	return nil
 }
 
@@ -317,6 +401,14 @@ func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEna
 // --- Datasources ---
 
 func (r *HubResourceReconciler) reconcileDatasources(ctx context.Context, hasDashboards, hasAnalyticsDashboards bool) error {
+	if hasDashboards || hasAnalyticsDashboards {
+		// While the CRD is missing or being deleted, the API server takes no
+		// new datasources, and it deletes the existing ones with the CRD.
+		if _, err := r.getPersesCRD(ctx, persesDatasourceCRDName); err != nil {
+			return err
+		}
+	}
+
 	if hasDashboards {
 		if err := r.applyResource(ctx, buildRBACQueryProxyDatasource(addoncfg.InstallNamespace)); err != nil {
 			return fmt.Errorf("failed to apply rbac-query-proxy datasource: %w", err)
@@ -458,20 +550,61 @@ func (r *HubResourceReconciler) deleteIfManaged(ctx context.Context, obj client.
 
 // --- Dashboards ---
 
-func (r *HubResourceReconciler) reconcileDashboards(ctx context.Context, hasCardinalityRules, incidentDetectionEnabled bool) error {
+// reconcileDashboards applies the desired dashboards and deletes the orphans.
+// While Perses is enabled, it returns an error wrapping ErrPersesAPINotReady
+// when the dashboard writes have to wait. The orphan cleanup still runs then,
+// unless the dashboard CRD is missing or being deleted.
+func (r *HubResourceReconciler) reconcileDashboards(ctx context.Context, persesEnabled, hasCardinalityRules, incidentDetectionEnabled bool) error {
 	desired := r.buildDesiredDashboards(hasCardinalityRules, incidentDetectionEnabled)
 
-	desiredNames := map[string]struct{}{}
+	// Collect all desired names before any write, so the cleanup never deletes
+	// a desired dashboard that this pass did not apply.
+	desiredNames := make(map[string]struct{}, len(desired))
 	for i := range desired {
-		db := &desired[i]
-		desiredNames[db.Namespace+"/"+db.Name] = struct{}{}
+		desiredNames[desired[i].Namespace+"/"+desired[i].Name] = struct{}{}
+	}
 
+	var wait error
+	if persesEnabled {
+		crd, err := r.getPersesCRD(ctx, persesDashboardCRDName)
+		if err != nil {
+			// Skip the cleanup too: the API server deletes the dashboards with
+			// their CRD, and a cached List of a kind whose CRD is gone can block.
+			return err
+		}
+		err = checkDashboardWriteReadiness(crd)
+		if err == nil {
+			err = r.applyDashboards(ctx, desired)
+		}
+		if err != nil && !stderrors.Is(err, ErrPersesAPINotReady) {
+			return err
+		}
+		wait = err
+	}
+
+	if err := r.cleanupOrphanDashboards(ctx, desiredNames); err != nil {
+		return err
+	}
+	return wait
+}
+
+// applyDashboards applies the dashboards in order. It stops at the first apply
+// response that lost dashboard content and returns an error wrapping
+// ErrPersesAPINotReady: the write reached an API server that has yet to
+// observe the CRD update, so the next dashboards would lose theirs too.
+func (r *HubResourceReconciler) applyDashboards(ctx context.Context, dashboards []persesv1.PersesDashboard) error {
+	for i := range dashboards {
+		db := &dashboards[i]
+		variables, panels := len(db.Spec.Variables), len(db.Spec.Panels)
 		if err := r.applyResource(ctx, db); err != nil {
 			return fmt.Errorf("failed to apply dashboard %s/%s: %w", db.Namespace, db.Name, err)
 		}
+		if len(db.Spec.Variables) < variables || len(db.Spec.Panels) < panels {
+			return fmt.Errorf("%w: apply for dashboard %s/%s returned %d of %d variables and %d of %d panels",
+				ErrPersesAPINotReady, db.Namespace, db.Name, len(db.Spec.Variables), variables, len(db.Spec.Panels), panels)
+		}
 	}
-
-	return r.cleanupOrphanDashboards(ctx, desiredNames)
+	return nil
 }
 
 func (r *HubResourceReconciler) cleanupOrphanDashboards(ctx context.Context, desiredNames map[string]struct{}) error {
