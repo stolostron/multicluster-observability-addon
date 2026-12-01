@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	addonapiv1beta1 "open-cluster-management.io/api/addon/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,7 +49,7 @@ func reconcileHubResources(t *testing.T, cv []addonapiv1beta1.CustomizedVariable
 
 	persesCRD := func(name string) *apiextensionsv1.CustomResourceDefinition {
 		return &apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Name: name,
 			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
 					{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},

@@ -20,7 +20,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -361,7 +360,7 @@ func TestDefaultHubStack_RefillsPrunedDashboard(t *testing.T) {
 		laterName = "acm-rightsizing-vm-overestimation"
 	)
 	opts, err := addon.BuildOptions(&addonv1beta1.AddOnDeploymentConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: addoncfg.Name, Namespace: addoncfg.InstallNamespace},
+		Name: addoncfg.Name, Namespace: addoncfg.InstallNamespace,
 		Spec: addonv1beta1.AddOnDeploymentConfigSpec{CustomizedVariables: []addonv1beta1.CustomizedVariable{
 			{Name: addon.KeyRightSizingDelegated, Value: "true"},
 			{Name: addon.KeyPlatformNamespaceRightSizing, Value: "enabled"},

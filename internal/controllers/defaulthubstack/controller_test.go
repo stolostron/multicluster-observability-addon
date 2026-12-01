@@ -57,7 +57,7 @@ func newTestScheme() *runtime.Scheme {
 
 func persesDashboardCRD() *apiextensionsv1.CustomResourceDefinition {
 	return &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "persesdashboards.perses.dev"},
+		Name: "persesdashboards.perses.dev",
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
 				{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
@@ -70,7 +70,7 @@ func persesDashboardCRD() *apiextensionsv1.CustomResourceDefinition {
 // before it writes datasources.
 func persesDatasourceCRD() *apiextensionsv1.CustomResourceDefinition {
 	return &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "persesdatasources.perses.dev"},
+		Name: "persesdatasources.perses.dev",
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
 				{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
@@ -394,10 +394,8 @@ func TestReconcile_PrunedDashboardApplyWaitsForPersesAPI(t *testing.T) {
 func testPrunedDashboardApply(t *testing.T, fields []string) {
 	scheme := newTestScheme()
 	aodc := &addonv1beta1.AddOnDeploymentConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      addoncfg.Name,
-			Namespace: addoncfg.InstallNamespace,
-		},
+		Name:      addoncfg.Name,
+		Namespace: addoncfg.InstallNamespace,
 		Spec: addonv1beta1.AddOnDeploymentConfigSpec{
 			// Namespace right-sizing builds a single dashboard. Virtualization adds more,
 			// so the test can tell whether a reconcile stops at the first pruned one.
@@ -465,17 +463,17 @@ func managedLabels() map[string]string {
 
 func hubStackAODC(vars ...addonv1beta1.CustomizedVariable) *addonv1beta1.AddOnDeploymentConfig {
 	return &addonv1beta1.AddOnDeploymentConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: addoncfg.Name, Namespace: addoncfg.InstallNamespace},
-		Spec:       addonv1beta1.AddOnDeploymentConfigSpec{CustomizedVariables: vars},
+		Name: addoncfg.Name, Namespace: addoncfg.InstallNamespace,
+		Spec: addonv1beta1.AddOnDeploymentConfigSpec{CustomizedVariables: vars},
 	}
 }
 
 func managedDashboard(namespace, name string) *persesv1.PersesDashboard {
-	return &persesv1.PersesDashboard{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: managedLabels()}}
+	return &persesv1.PersesDashboard{Name: name, Namespace: namespace, Labels: managedLabels()}
 }
 
 func managedDatasource(namespace, name string) *persesv1.PersesDatasource {
-	ds := &persesv1.PersesDatasource{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: managedLabels()}}
+	ds := &persesv1.PersesDatasource{Name: name, Namespace: namespace, Labels: managedLabels()}
 	// The Perses model rejects a datasource without a plugin kind when the fake client reads it.
 	ds.Spec.Config.Plugin.Kind = "PrometheusDatasource"
 	return ds
@@ -530,7 +528,7 @@ func TestReconcile_PersesWaitStillReconcilesOtherResources(t *testing.T) {
 	unservedDashboardCRD := persesDashboardCRDWithoutWebhook()
 	unservedDashboardCRD.Spec.Versions[0].Served = false
 	uiPlugin := func() *uiplugin.UIPlugin {
-		return &uiplugin.UIPlugin{ObjectMeta: metav1.ObjectMeta{Name: "monitoring"}}
+		return &uiplugin.UIPlugin{Name: "monitoring"}
 	}
 
 	const conversionWait = "perses API not ready: waiting for persesdashboards.perses.dev to configure webhook conversion for v1alpha1 writes"
@@ -595,12 +593,12 @@ func TestReconcile_PersesWaitStillReconcilesOtherResources(t *testing.T) {
 			vars: metricsUIOnly,
 			objs: []client.Object{
 				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.AnalyticsNamespace, Labels: managedLabels()}},
+				&corev1.Namespace{Name: addoncfg.AnalyticsNamespace, Labels: managedLabels()},
 				managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"),
 			},
 			wantReason: conversionWait,
 			absent: []client.Object{
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.AnalyticsNamespace}},
+				&corev1.Namespace{Name: addoncfg.AnalyticsNamespace},
 				managedDatasource(addoncfg.AnalyticsNamespace, "rbac-query-proxy-datasource"),
 			},
 			present: []client.Object{
@@ -614,16 +612,16 @@ func TestReconcile_PersesWaitStillReconcilesOtherResources(t *testing.T) {
 			objs: []client.Object{
 				persesDashboardCRDWithoutWebhook(), persesDatasourceCRD(),
 				&operatorsv1alpha1.Subscription{
-					ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionName, Namespace: "openshift-operators"},
-					Spec:       &operatorsv1alpha1.SubscriptionSpec{Channel: addoncfg.CooSubscriptionChannel, Package: addoncfg.CooSubscriptionName},
+					Name: addoncfg.CooSubscriptionName, Namespace: "openshift-operators",
+					Spec: &operatorsv1alpha1.SubscriptionSpec{Channel: addoncfg.CooSubscriptionChannel, Package: addoncfg.CooSubscriptionName},
 				},
-				&operatorsv1.OperatorGroup{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()}},
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()}},
+				&operatorsv1.OperatorGroup{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()},
+				&corev1.Namespace{Name: addoncfg.CooSubscriptionNamespace, Labels: managedLabels()},
 			},
 			wantReason: conversionWait,
 			absent: []client.Object{
-				&operatorsv1.OperatorGroup{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace}},
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: addoncfg.CooSubscriptionNamespace}},
+				&operatorsv1.OperatorGroup{Name: addoncfg.CooSubscriptionNamespace, Namespace: addoncfg.CooSubscriptionNamespace},
+				&corev1.Namespace{Name: addoncfg.CooSubscriptionNamespace},
 			},
 		},
 		{
@@ -833,10 +831,8 @@ func TestReconcile_PrunedDashboardStillReconcilesOtherResources(t *testing.T) {
 func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 	scheme := newTestScheme()
 	aodc := &addonv1beta1.AddOnDeploymentConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      addoncfg.Name,
-			Namespace: addoncfg.InstallNamespace,
-		},
+		Name:      addoncfg.Name,
+		Namespace: addoncfg.InstallNamespace,
 		Spec: addonv1beta1.AddOnDeploymentConfigSpec{
 			CustomizedVariables: []addonv1beta1.CustomizedVariable{
 				{Name: addon.KeyRightSizingDelegated, Value: "true"},

@@ -400,7 +400,7 @@ func TestGetPersesCRD(t *testing.T) {
 			t.Run(tt.name+"/"+crdName, func(t *testing.T) {
 				apiReader := fake.NewClientBuilder().WithScheme(scheme)
 				if tt.present {
-					crd := &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: crdName}}
+					crd := &apiextensionsv1.CustomResourceDefinition{Name: crdName}
 					if tt.deleting {
 						crd.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 						crd.Finalizers = []string{"test.perses.dev/keep"}
@@ -445,7 +445,7 @@ func TestGetPersesCRD(t *testing.T) {
 func TestCheckDashboardWriteReadiness(t *testing.T) {
 	dashboardCRD := func(conversion *apiextensionsv1.CustomResourceConversion, versions ...apiextensionsv1.CustomResourceDefinitionVersion) *apiextensionsv1.CustomResourceDefinition {
 		return &apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: persesDashboardCRDName},
+			Name: persesDashboardCRDName,
 			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 				Versions:   versions,
 				Conversion: conversion,
