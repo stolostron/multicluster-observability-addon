@@ -4,20 +4,20 @@ import (
 	"encoding/json"
 	"testing"
 
-	v1 "github.com/perses/perses/pkg/model/api/v1"
-	"github.com/perses/perses/pkg/model/api/v1/variable"
+	dashboard "github.com/perses/spec/go/dashboard"
+	"github.com/perses/spec/go/dashboard/variable"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // panelPromQL returns the PromQL expression of every query of the panel with
-// the given display name, in panel order. Asserting on a specific query keeps
+// the given display name, in query order. Asserting on a specific query keeps
 // unrelated dashboard content (for example the hidden Guest os query, which
 // also matches guest_os_name) from satisfying a whole-dashboard check.
-func panelPromQL(t *testing.T, spec v1.DashboardSpec, panelName string) []string {
+func panelPromQL(t *testing.T, spec dashboard.Spec, panelName string) []string {
 	t.Helper()
 
-	var tablePanel *v1.Panel
+	var tablePanel *dashboard.Panel
 	for _, candidate := range spec.Panels {
 		if candidate.Spec.Display != nil && candidate.Spec.Display.Name == panelName {
 			tablePanel = candidate

@@ -2,6 +2,8 @@ package resource
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -31,10 +33,8 @@ func newTestScheme() *runtime.Scheme {
 
 func newDashboard(name, namespace string) *persesv1.PersesDashboard {
 	return &persesv1.PersesDashboard{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 	}
 }
 
@@ -139,6 +139,128 @@ func TestAllPossibleDashboardNames(t *testing.T) {
 	for _, name := range virtualizationDashboardNames {
 		assert.Contains(t, names, name)
 	}
+
+	// The exact set is pinned on purpose: builders that fail are silently
+	// skipped while the set is built, which drops their dashboards from the
+	// orphan cleanup set and from the reconciler output. A fixed list makes
+	// such a regression visible instead of only failing at runtime.
+	assert.Equal(t, allDashboardNames, slices.Sorted(maps.Keys(names)))
+}
+
+// allDashboardNames is the exact, sorted set of dashboard names that every
+// builder combined is expected to produce. Update it only when a dashboard is
+// intentionally added, renamed, or removed.
+var allDashboardNames = []string{
+	"acm-alert-analysis",
+	"acm-alerts-by-cluster",
+	"acm-cluster-rsrc-use",
+	"acm-clusters-by-alert",
+	"acm-clusters-overview",
+	"acm-hcp-overview",
+	"acm-hcp-resources",
+	"acm-incidents-overview",
+	"acm-metrics-cardinality-cluster",
+	"acm-metrics-cardinality-name",
+	"acm-metrics-cardinality-overview",
+	"acm-node-memory-overview",
+	"acm-node-rsrc-use",
+	"acm-openshift-virtualization-overview",
+	"acm-openshift-virtualization-single-cluster-view",
+	"acm-openshift-virtualization-single-vm-view",
+	"acm-optimization-overview",
+	"acm-rightsizing-openshift-virtualization",
+	"acm-rightsizing-vm-overestimation",
+	"acm-rightsizing-vm-underestimation",
+	"acm-rs-namespace-overview",
+	"acm-rs-pod-detail",
+	"acm-rs-pod-overview",
+	"acm-rs-workload-detail",
+	"acm-rs-workload-overview",
+	"acm-virtual-machines-by-time-in-status",
+	"acm-virtual-machines-inventory",
+	"acm-virtual-machines-service-level",
+	"acm-virtual-machines-top-consumers",
+	"acm-virtual-machines-utilization",
+	"api-server-overview",
+	"etcd-overview",
+	"k8s-compute-resources-cluster",
+	"k8s-compute-resources-namespace-pods",
+	"k8s-compute-resources-namespace-workloads",
+	"k8s-compute-resources-node-pods",
+	"k8s-compute-resources-pod",
+	"k8s-compute-resources-workload",
+	"k8s-networking-cluster",
+	"k8s-networking-namespace-pods",
+	"k8s-networking-node",
+	"k8s-networking-pod",
+	"k8s-slo-api-server",
+	"k8s-slo-api-server-cluster",
+	"kubernetes-multi-cluster-resources-overview",
+	"kubernetes-namespace-resources-overview",
+	"kubernetes-node-resources-overview",
+	"kubernetes-pod-resources-overview",
+	"kubernetes-workload-ns-resources-overview",
+	"kubernetes-workload-resources-overview",
+	"thanos-compact-overview",
+	"thanos-query-frontend-overview",
+	"thanos-query-overview",
+	"thanos-receive-overview",
+	"thanos-ruler-overview",
+	"thanos-store-overview",
+}
+
+// Dashboard names produced by the community-mixins Kubernetes and etcd mixins,
+// which emit v1alpha2 PersesDashboards that runtimeObjectsToDashboardCRs
+// converts to the v1alpha1 CRs applied on the hub.
+var k8sMixinDashboardNames = []string{
+	"api-server-overview",
+	"etcd-overview",
+	"kubernetes-multi-cluster-resources-overview",
+	"kubernetes-namespace-resources-overview",
+	"kubernetes-node-resources-overview",
+	"kubernetes-pod-resources-overview",
+	"kubernetes-workload-ns-resources-overview",
+	"kubernetes-workload-resources-overview",
+}
+
+// Dashboard names produced by the community-mixins Thanos mixins.
+var thanosMixinDashboardNames = []string{
+	"thanos-compact-overview",
+	"thanos-query-frontend-overview",
+	"thanos-query-overview",
+	"thanos-receive-overview",
+	"thanos-ruler-overview",
+	"thanos-store-overview",
+}
+
+func TestBuildK8sPersesDashboards(t *testing.T) {
+	dashboards, err := buildK8sPersesDashboards()
+	require.NoError(t, err)
+	require.Len(t, dashboards, len(k8sMixinDashboardNames))
+
+	names := make([]string, 0, len(dashboards))
+	for _, db := range dashboards {
+		names = append(names, db.Name)
+		assert.Equal(t, addoncfg.InstallNamespace, db.Namespace)
+		assert.Equal(t, "perses.dev/v1alpha1", db.APIVersion)
+		assert.Equal(t, ManagedByLabelValue, db.Labels[addoncfg.ManagedByK8sLabelKey])
+	}
+	assert.ElementsMatch(t, k8sMixinDashboardNames, names)
+}
+
+func TestBuildThanosPersesDashboards(t *testing.T) {
+	dashboards, err := buildThanosPersesDashboards()
+	require.NoError(t, err)
+	require.Len(t, dashboards, len(thanosMixinDashboardNames))
+
+	names := make([]string, 0, len(dashboards))
+	for _, db := range dashboards {
+		names = append(names, db.Name)
+		assert.Equal(t, addoncfg.InstallNamespace, db.Namespace)
+		assert.Equal(t, "perses.dev/v1alpha1", db.APIVersion)
+		assert.Equal(t, ManagedByLabelValue, db.Labels[addoncfg.ManagedByK8sLabelKey])
+	}
+	assert.ElementsMatch(t, thanosMixinDashboardNames, names)
 }
 
 var virtualizationDashboardNames = []string{
@@ -278,7 +400,7 @@ func TestGetPersesCRD(t *testing.T) {
 			t.Run(tt.name+"/"+crdName, func(t *testing.T) {
 				apiReader := fake.NewClientBuilder().WithScheme(scheme)
 				if tt.present {
-					crd := &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: crdName}}
+					crd := &apiextensionsv1.CustomResourceDefinition{Name: crdName}
 					if tt.deleting {
 						crd.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 						crd.Finalizers = []string{"test.perses.dev/keep"}
@@ -323,7 +445,7 @@ func TestGetPersesCRD(t *testing.T) {
 func TestCheckDashboardWriteReadiness(t *testing.T) {
 	dashboardCRD := func(conversion *apiextensionsv1.CustomResourceConversion, versions ...apiextensionsv1.CustomResourceDefinitionVersion) *apiextensionsv1.CustomResourceDefinition {
 		return &apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: persesDashboardCRDName},
+			Name: persesDashboardCRDName,
 			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 				Versions:   versions,
 				Conversion: conversion,
