@@ -914,6 +914,7 @@ func buildVirtualizationPersesDashboards() ([]persesv1.PersesDashboard, error) {
 		projectDatasourceBuilder(virt.BuildVMUtilization),
 		projectDatasourceBuilder(virt.BuildVMServiceLevel),
 		projectDatasourceBuilder(virt.BuildVMByTimeInStatus),
+		projectDatasourceBuilder(virt.BuildPVCSizing),
 		projectDatasourceBuilder(virt.BuildNodeMemoryOverview),
 		projectDatasourceBuilder(virt.BuildVirtOverview),
 		projectDatasourceBuilder(virt.BuildSingleClusterView),
