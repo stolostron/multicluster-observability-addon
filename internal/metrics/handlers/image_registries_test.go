@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubescheme "k8s.io/client-go/kubernetes/scheme"
@@ -54,21 +53,17 @@ func TestBuildOptions_ClusterImageRegistriesAgentImages(t *testing.T) {
 	require.NoError(t, workv1.Install(scheme))
 
 	cmao := &addonapiv1beta1.ClusterManagementAddOn{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: addoncfg.Name,
-			UID:  types.UID("test-cmao-uid"),
-		},
+		Name: addoncfg.Name,
+		UID:  types.UID("test-cmao-uid"),
 	}
 
 	// Hub agents as the resource creator builds them: the image and the
 	// kube-rbac-proxy sidecar come from the hub images list.
 	newHubAgent := func(name string, labels map[string]string) *cooprometheusv1alpha1.PrometheusAgent {
 		agent := &cooprometheusv1alpha1.PrometheusAgent{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: hubNamespace,
-				Labels:    labels,
-			},
+			Name:      name,
+			Namespace: hubNamespace,
+			Labels:    labels,
 			Spec: cooprometheusv1alpha1.PrometheusAgentSpec{
 				CommonPrometheusFields: cooprometheusv1.CommonPrometheusFields{
 					Image: ptr.To(source + prometheus),
@@ -89,15 +84,11 @@ func TestBuildOptions_ClusterImageRegistriesAgentImages(t *testing.T) {
 
 	agentRef := func(agent *cooprometheusv1alpha1.PrometheusAgent) addonapiv1beta1.ConfigReference {
 		return addonapiv1beta1.ConfigReference{
-			ConfigGroupResource: addonapiv1beta1.ConfigGroupResource{
-				Group:    "monitoring.rhobs",
-				Resource: cooprometheusv1alpha1.PrometheusAgentName,
-			},
+			Group:    "monitoring.rhobs",
+			Resource: cooprometheusv1alpha1.PrometheusAgentName,
 			DesiredConfig: &addonapiv1beta1.ConfigSpecHash{
-				ConfigReferent: addonapiv1beta1.ConfigReferent{
-					Name:      agent.Name,
-					Namespace: agent.Namespace,
-				},
+				Name:      agent.Name,
+				Namespace: agent.Namespace,
 			},
 		}
 	}
@@ -105,14 +96,12 @@ func TestBuildOptions_ClusterImageRegistriesAgentImages(t *testing.T) {
 	resources := func() []client.Object {
 		return []client.Object{
 			&configv1.ClusterVersion{
-				ObjectMeta: metav1.ObjectMeta{Name: "version"},
-				Spec:       configv1.ClusterVersionSpec{ClusterID: "hub-cluster-id"},
+				Name: "version",
+				Spec: configv1.ClusterVersionSpec{ClusterID: "hub-cluster-id"},
 			},
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      config.ImagesConfigMapObjKey.Name,
-					Namespace: config.ImagesConfigMapObjKey.Namespace,
-				},
+				Name:      config.ImagesConfigMapObjKey.Name,
+				Namespace: config.ImagesConfigMapObjKey.Namespace,
 				Data: map[string]string{
 					"obo_prometheus_rhel9_operator": source + "/obo-prometheus-rhel9-operator@sha256:cccc",
 					"kube_rbac_proxy":               source + rbacProxy,
@@ -127,16 +116,16 @@ func TestBuildOptions_ClusterImageRegistriesAgentImages(t *testing.T) {
 			uwlAgent.DeepCopy(),
 			cmao.DeepCopy(),
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: config.HubCASecretName, Namespace: config.HubInstallNamespace},
-				Data:       map[string][]byte{"ca.crt": []byte("test-ca")},
+				Name: config.HubCASecretName, Namespace: config.HubInstallNamespace,
+				Data: map[string][]byte{"ca.crt": []byte("test-ca")},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: config.ClientCertSecretName, Namespace: config.HubInstallNamespace},
-				Data:       map[string][]byte{"tls.crt": []byte("test-cert"), "tls.key": []byte("test-key")},
+				Name: config.ClientCertSecretName, Namespace: config.HubInstallNamespace,
+				Data: map[string][]byte{"tls.crt": []byte("test-cert"), "tls.key": []byte("test-key")},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: config.AlertmanagerAccessorSecretName, Namespace: config.HubInstallNamespace},
-				Data:       map[string][]byte{"key": []byte("data"), "pass": []byte("data")},
+				Name: config.AlertmanagerAccessorSecretName, Namespace: config.HubInstallNamespace,
+				Data: map[string][]byte{"key": []byte("data"), "pass": []byte("data")},
 			},
 		}
 	}
@@ -197,17 +186,15 @@ func TestBuildOptions_ClusterImageRegistriesAgentImages(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			managedCluster := &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:   spokeName,
-					Labels: map[string]string{"vendor": tc.vendor},
-				},
+				Name:   spokeName,
+				Labels: map[string]string{"vendor": tc.vendor},
 			}
 			if tc.annotation != "" {
 				managedCluster.Annotations = map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: tc.annotation}
 			}
 
 			mcAddon := &addonapiv1beta1.ManagedClusterAddOn{
-				ObjectMeta: metav1.ObjectMeta{Name: addoncfg.Name, Namespace: spokeName},
+				Name: addoncfg.Name, Namespace: spokeName,
 				Status: addonapiv1beta1.ManagedClusterAddOnStatus{
 					ConfigReferences: []addonapiv1beta1.ConfigReference{agentRef(platformAgent), agentRef(uwlAgent)},
 				},
@@ -279,12 +266,10 @@ func TestBuildOptions_ClusterPullSecret(t *testing.T) {
 	require.NoError(t, workv1.Install(scheme))
 
 	customPullSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            pullSecret,
-			Namespace:       pullSecretNS,
-			ResourceVersion: "42",
-		},
-		Data: pullSecretData,
+		Name:            pullSecret,
+		Namespace:       pullSecretNS,
+		ResourceVersion: "42",
+		Data:            pullSecretData,
 	}
 
 	testCases := map[string]struct {
@@ -308,15 +293,13 @@ func TestBuildOptions_ClusterPullSecret(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			managedCluster := &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        spokeName,
-					Labels:      map[string]string{"vendor": "GKE"},
-					Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: tc.annotation},
-				},
+				Name:        spokeName,
+				Labels:      map[string]string{"vendor": "GKE"},
+				Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: tc.annotation},
 			}
 
 			mcAddon := &addonapiv1beta1.ManagedClusterAddOn{
-				ObjectMeta: metav1.ObjectMeta{Name: addoncfg.Name, Namespace: spokeName},
+				Name: addoncfg.Name, Namespace: spokeName,
 			}
 
 			opts := addon.Options{
@@ -334,14 +317,12 @@ func TestBuildOptions_ClusterPullSecret(t *testing.T) {
 					WithScheme(scheme).
 					WithObjects(
 						&configv1.ClusterVersion{
-							ObjectMeta: metav1.ObjectMeta{Name: "version"},
-							Spec:       configv1.ClusterVersionSpec{ClusterID: "hub-cluster-id"},
+							Name: "version",
+							Spec: configv1.ClusterVersionSpec{ClusterID: "hub-cluster-id"},
 						},
 						&corev1.ConfigMap{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      config.ImagesConfigMapObjKey.Name,
-								Namespace: config.ImagesConfigMapObjKey.Namespace,
-							},
+							Name:      config.ImagesConfigMapObjKey.Name,
+							Namespace: config.ImagesConfigMapObjKey.Namespace,
 							Data: map[string]string{
 								"obo_prometheus_rhel9_operator": "registry.redhat.io/rhacm2/obo-prometheus-rhel9-operator@sha256:cccc",
 								"kube_rbac_proxy":               "registry.redhat.io/rhacm2/kube-rbac-proxy-rhel9@sha256:bbbb",
@@ -353,16 +334,16 @@ func TestBuildOptions_ClusterPullSecret(t *testing.T) {
 							},
 						},
 						&corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{Name: config.HubCASecretName, Namespace: config.HubInstallNamespace},
-							Data:       map[string][]byte{"ca.crt": []byte("test-ca")},
+							Name: config.HubCASecretName, Namespace: config.HubInstallNamespace,
+							Data: map[string][]byte{"ca.crt": []byte("test-ca")},
 						},
 						&corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{Name: config.ClientCertSecretName, Namespace: config.HubInstallNamespace},
-							Data:       map[string][]byte{"tls.crt": []byte("test-cert"), "tls.key": []byte("test-key")},
+							Name: config.ClientCertSecretName, Namespace: config.HubInstallNamespace,
+							Data: map[string][]byte{"tls.crt": []byte("test-cert"), "tls.key": []byte("test-key")},
 						},
 						&corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{Name: config.AlertmanagerAccessorSecretName, Namespace: config.HubInstallNamespace},
-							Data:       map[string][]byte{"key": []byte("data"), "pass": []byte("data")},
+							Name: config.AlertmanagerAccessorSecretName, Namespace: config.HubInstallNamespace,
+							Data: map[string][]byte{"key": []byte("data"), "pass": []byte("data")},
 						},
 						customPullSecret,
 					).
