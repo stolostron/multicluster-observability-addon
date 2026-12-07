@@ -5,7 +5,6 @@ import (
 
 	dashboards "github.com/perses/community-mixins/pkg/dashboards"
 	k8sEtcd "github.com/perses/community-mixins/pkg/dashboards/etcd"
-	k8sApiServer "github.com/perses/community-mixins/pkg/dashboards/kubernetes/apiserver"
 	k8sComputeResources "github.com/perses/community-mixins/pkg/dashboards/kubernetes/compute_resources"
 	"github.com/perses/perses/go-sdk/dashboard"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,12 +54,6 @@ func BuildK8sDashboards(project string, datasource string, clusterLabelName stri
 	}
 	dashboardWriter.Add(k8sComputeResources.BuildKubernetesWorkloadOverview(project, datasource, clusterLabelName, dashboardVars...))
 	dashboardWriter.Add(k8sComputeResources.BuildKubernetesWorkloadNamespaceOverview(project, datasource, clusterLabelName, dashboardVars...))
-
-	dashboardVars = []dashboard.Option{
-		GetClusterVariable(datasource),
-		GetInstanceVariable(datasource),
-	}
-	dashboardWriter.Add(k8sApiServer.BuildAPIServerOverview(project, datasource, clusterLabelName, dashboardVars...))
 
 	objs := dashboardWriter.OperatorResources()
 	return objs, nil
