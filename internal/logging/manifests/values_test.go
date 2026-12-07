@@ -86,11 +86,9 @@ func TestShouldInstallCLO(t *testing.T) {
 			name: "Owned subscription with mismatched channel is an upgrade, not an error",
 			opts: Options{
 				ClusterLoggingSubscription: &operatorv1alpha1.Subscription{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "cluster-logging",
-						Labels: map[string]string{
-							"release": "multicluster-observability-addon",
-						},
+					Name: "cluster-logging",
+					Labels: map[string]string{
+						"release": "multicluster-observability-addon",
 					},
 					Spec: &operatorv1alpha1.SubscriptionSpec{
 						Channel: "old-channel",
