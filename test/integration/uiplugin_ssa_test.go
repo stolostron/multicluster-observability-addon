@@ -10,7 +10,6 @@ import (
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,11 +26,9 @@ var uiPluginGVK = schema.GroupVersionKind{
 // not clobber it.
 func mcoaUIPlugin(name string) *uiplugin.UIPlugin {
 	return &uiplugin.UIPlugin{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "observability.openshift.io/v1alpha1",
-			Kind:       "UIPlugin",
-		},
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		APIVersion: "observability.openshift.io/v1alpha1",
+		Kind:       "UIPlugin",
+		Name:       name,
 		Spec: uiplugin.UIPluginSpec{
 			Type: uiplugin.TypeMonitoring,
 			Monitoring: &uiplugin.MonitoringConfig{

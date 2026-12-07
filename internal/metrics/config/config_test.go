@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	addonapiv1beta1 "open-cluster-management.io/api/addon/v1beta1"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
@@ -119,11 +118,9 @@ func TestGetImageOverrides(t *testing.T) {
 			// applied when it comes from the ManagedCluster annotation.
 			name: "cluster annotation registry override",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster1",
-					Annotations: map[string]string{
-						clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.example.com","source":"quay.io"}]}`,
-					},
+				Name: "cluster1",
+				Annotations: map[string]string{
+					clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.example.com","source":"quay.io"}]}`,
 				},
 			},
 			expected: ImageOverrides{
@@ -148,11 +145,9 @@ func TestGetImageOverrides(t *testing.T) {
 				},
 			},
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "disconnected-cluster",
-					Annotations: map[string]string{
-						clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"local-registry.dmz.corp","source":"quay.io"}]}`,
-					},
+				Name: "disconnected-cluster",
+				Annotations: map[string]string{
+					clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"local-registry.dmz.corp","source":"quay.io"}]}`,
 				},
 			},
 			expected: ImageOverrides{
@@ -174,11 +169,9 @@ func TestGetImageOverrides(t *testing.T) {
 				},
 			},
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cluster1",
-					Annotations: map[string]string{
-						clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
-					},
+				Name: "cluster1",
+				Annotations: map[string]string{
+					clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
 				},
 			},
 			expected: ImageOverrides{
@@ -216,38 +209,32 @@ func TestParseClusterImageRegistries(t *testing.T) {
 		{
 			name: "no annotations",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+				Name: "test",
 			},
 			expected: nil,
 		},
 		{
 			name: "empty annotation",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "test",
-					Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: ""},
-				},
+				Name:        "test",
+				Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: ""},
 			},
 			expected: nil,
 		},
 		{
 			name: "invalid JSON",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "test",
-					Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: "{invalid"},
-				},
+				Name:        "test",
+				Annotations: map[string]string{clusterv1.ClusterImageRegistriesAnnotationKey: "{invalid"},
 			},
 			expected: nil,
 		},
 		{
 			name: "valid registries",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test",
-					Annotations: map[string]string{
-						clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"},{"mirror":"registry.stage.redhat.io/multicluster-engine","source":"registry.redhat.io/multicluster-engine"}]}`,
-					},
+				Name: "test",
+				Annotations: map[string]string{
+					clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"},{"mirror":"registry.stage.redhat.io/multicluster-engine","source":"registry.redhat.io/multicluster-engine"}]}`,
 				},
 			},
 			expected: &ClusterImageRegistries{
@@ -260,11 +247,9 @@ func TestParseClusterImageRegistries(t *testing.T) {
 		{
 			name: "registries with pull secret",
 			cluster: &clusterv1.ManagedCluster{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test",
-					Annotations: map[string]string{
-						clusterv1.ClusterImageRegistriesAnnotationKey: `{"pullSecret":"my-ns.my-secret","registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
-					},
+				Name: "test",
+				Annotations: map[string]string{
+					clusterv1.ClusterImageRegistriesAnnotationKey: `{"pullSecret":"my-ns.my-secret","registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
 				},
 			},
 			expected: &ClusterImageRegistries{
@@ -292,10 +277,8 @@ func TestGetImageOverrides_OptionalImages(t *testing.T) {
 	_ = corev1.AddToScheme(scheme)
 
 	imagesCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ImagesConfigMapObjKey.Name,
-			Namespace: ImagesConfigMapObjKey.Namespace,
-		},
+		Name:      ImagesConfigMapObjKey.Name,
+		Namespace: ImagesConfigMapObjKey.Namespace,
 		Data: map[string]string{
 			"prometheus_config_reloader":    "registry.redhat.io/rhacm2/prometheus-config-reloader-rhel9@sha256:dddd",
 			"kube_rbac_proxy":               "registry.redhat.io/multicluster-engine/kube-rbac-proxy-rhel9@sha256:bbbb",
@@ -312,11 +295,9 @@ func TestGetImageOverrides_OptionalImages(t *testing.T) {
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(imagesCM).Build()
 
 	cluster := &clusterv1.ManagedCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cluster1",
-			Annotations: map[string]string{
-				clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
-			},
+		Name: "cluster1",
+		Annotations: map[string]string{
+			clusterv1.ClusterImageRegistriesAnnotationKey: `{"registries":[{"mirror":"registry.stage.redhat.io/rhacm2","source":"registry.redhat.io/rhacm2"}]}`,
 		},
 	}
 
