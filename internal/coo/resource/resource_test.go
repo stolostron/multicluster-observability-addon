@@ -181,8 +181,8 @@ var allDashboardNames = []string{
 	"acm-virtual-machines-service-level",
 	"acm-virtual-machines-top-consumers",
 	"acm-virtual-machines-utilization",
-	"api-server-overview",
 	"etcd-overview",
+	"k8s-apiserver",
 	"k8s-compute-resources-cluster",
 	"k8s-compute-resources-namespace-pods",
 	"k8s-compute-resources-namespace-workloads",
@@ -209,12 +209,13 @@ var allDashboardNames = []string{
 	"thanos-store-overview",
 }
 
-// Dashboard names produced by the community-mixins Kubernetes and etcd mixins,
-// which emit v1alpha2 PersesDashboards that runtimeObjectsToDashboardCRs
-// converts to the v1alpha1 CRs applied on the hub.
+// Dashboard names produced by buildK8sPersesDashboards: the community-mixins
+// Kubernetes and etcd mixins (which emit v1alpha2 PersesDashboards that
+// runtimeObjectsToDashboardCRs converts to the v1alpha1 CRs applied on the
+// hub), plus the custom API server dashboard built from dashboard.Builder.
 var k8sMixinDashboardNames = []string{
-	"api-server-overview",
 	"etcd-overview",
+	"k8s-apiserver",
 	"kubernetes-multi-cluster-resources-overview",
 	"kubernetes-namespace-resources-overview",
 	"kubernetes-node-resources-overview",

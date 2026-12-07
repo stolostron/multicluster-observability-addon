@@ -26,6 +26,7 @@ import (
 	cmanifests "github.com/stolostron/multicluster-observability-addon/internal/coo/manifests"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm"
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
+	k8sapiserver "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/apiserver"
 	compute "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/compute"
 	networking "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/networking"
 	slo "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/slo"
@@ -855,6 +856,15 @@ func buildK8sPersesDashboards() ([]persesv1.PersesDashboard, error) {
 		}
 		result = append(result, dbs...)
 	}
+
+	apiServerDbs, err := buildFromBuilders([]dashboardBuilderFunc{
+		k8sapiserver.BuildAPIServerOverview,
+	}, dsThanos, addoncfg.InstallNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build Kubernetes API server dashboard: %w", err)
+	}
+	result = append(result, apiServerDbs...)
+
 	return result, nil
 }
 
