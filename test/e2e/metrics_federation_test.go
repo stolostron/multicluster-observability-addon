@@ -476,6 +476,7 @@ func TestMetricsFederation(t *testing.T) {
 		}
 
 		// 1. Mutate existing ScrapeConfig 'platform-metrics' on the Hub to federate additional metrics
+		reloadStartTime := float64(time.Now().UnixNano()) / 1e9
 		var origParams map[string][]string
 		err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 			sc := &cooprometheusv1alpha1.ScrapeConfig{}
@@ -583,11 +584,15 @@ func TestMetricsFederation(t *testing.T) {
 		// 4. Assert newly configured metrics from both mutated and added ScrapeConfigs appear in Hub Prometheus
 		t.Log("=== Asserting newly federated metrics arrive in Hub Prometheus ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			if _, ok := queryPrometheus(ctx, c, httpClient, hubURL, `prometheus_build_info{cluster="local-cluster"} == 1`); !ok {
+			buildInfoSamples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(prometheus_build_info{cluster="local-cluster"}) and (prometheus_build_info{cluster="local-cluster"} == 1)`)
+			if !ok || !assertSampleTimestampAfter(c, buildInfoSamples, reloadStartTime, "prometheus_build_info") {
 				return
 			}
-			_, ok := queryPrometheus(ctx, c, httpClient, hubURL, `go_goroutines{cluster="local-cluster"} > 0`)
-			assert.True(c, ok, "Expected go_goroutines metric from platform-metrics-extra ScrapeConfig")
+			goroutineSamples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(go_goroutines{cluster="local-cluster"}) and (go_goroutines{cluster="local-cluster"} > 0)`)
+			if !ok {
+				return
+			}
+			assertSampleTimestampAfter(c, goroutineSamples, reloadStartTime, "go_goroutines")
 		}, 4*time.Minute, 5*time.Second, "Hub Prometheus did not receive metrics from dynamically reloaded ScrapeConfigs")
 
 		// 5. Assert prometheus-config-reloader reloaded Prometheus in-place with zero container restarts
@@ -734,7 +739,7 @@ func TestMetricsFederation(t *testing.T) {
 		// 6. Assert Data-Plane: Hub Prometheus receives fresh federated metrics via mTLS over tunnel
 		t.Log("=== Step 6d: Asserting Hub Prometheus receives fresh federated metrics via mTLS ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"}) and (up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
@@ -883,24 +888,11 @@ func TestMetricsFederation(t *testing.T) {
 		// 6. Assert PrometheusAgent recovers connection to Hub Prometheus receiver with rotated certs
 		t.Log("=== Asserting PrometheusAgent recovers mTLS connection and delivers fresh metrics ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"}) and (up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
-			valSlice := samples[0].Value
-			if !assert.Len(c, valSlice, 2) {
-				return
-			}
-			sampleTimeStr, ok := valSlice[1].(string)
-			if !assert.True(c, ok) {
-				return
-			}
-			sampleTime, parseErr := strconv.ParseFloat(sampleTimeStr, 64)
-			if !assert.NoError(c, parseErr) {
-				return
-			}
-			assert.GreaterOrEqual(c, sampleTime, rotationTime,
-				"Expected fresh metric sample after mTLS rotation (sample: %v, rotation: %v)", sampleTime, rotationTime)
+			assertSampleTimestampAfter(c, samples, rotationTime, "up")
 		}, 3*time.Minute, 5*time.Second, "PrometheusAgent did not recover mTLS remote-write after certificate rotation")
 
 		// Verify PrometheusAgent pod is healthy and not crashlooping
@@ -976,14 +968,10 @@ func TestMetricsFederation(t *testing.T) {
 			t.Cleanup(func() {
 				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancelCleanup()
+				// service-ca sets an OwnerReference to appService on sample-uwm-app-tls,
+				// so Kubernetes GC removes the Secret without risking deletion of a pre-existing unowned Secret.
 				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, appService))
 				assert.NoError(t, delErr, "Failed to delete sample-uwm-app Service in cleanup")
-
-				tlsSecret := &corev1.Secret{}
-				tlsSecret.Namespace = uwmNamespace
-				tlsSecret.Name = "sample-uwm-app-tls"
-				delTLSErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, tlsSecret))
-				assert.NoError(t, delTLSErr, "Failed to delete sample-uwm-app-tls Secret in cleanup")
 			})
 		}
 
@@ -1527,6 +1515,8 @@ http {
 		require.NoError(t, err, "Failed to update global Placement predicates for teardown")
 
 		// 2. Assert ManagedClusterAddOn and ManifestWorks are cleanly deleted
+		// Timeout is intentionally 3m (shorter than the pre-delete Job's 300s activeDeadlineSeconds)
+		// to preserve cleanup headroom within the 20m shared context / 25m go test timeout.
 		t.Log("=== Asserting ManagedClusterAddOn and ManifestWorks are cleanly deleted ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			mcaCheck := &addonv1beta1.ManagedClusterAddOn{}
@@ -1631,24 +1621,11 @@ http {
 			}
 			assert.True(c, available, "Expected re-installed ManagedClusterAddOn to reach Available=True, conditions: %+v", mcaCheck.Status.Conditions)
 
-			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"}) and (up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
-			valSlice := samples[0].Value
-			if !assert.Len(c, valSlice, 2) {
-				return
-			}
-			sampleTimeStr, ok := valSlice[1].(string)
-			if !assert.True(c, ok) {
-				return
-			}
-			sampleTime, parseErr := strconv.ParseFloat(sampleTimeStr, 64)
-			if !assert.NoError(c, parseErr) {
-				return
-			}
-			assert.GreaterOrEqual(c, sampleTime, reinstallTime,
-				"Expected fresh federated metric sample after addon re-installation (sample: %v, reinstall: %v)", sampleTime, reinstallTime)
+			assertSampleTimestampAfter(c, samples, reinstallTime, "up")
 		}, 3*time.Minute, 5*time.Second, "Re-installed ManagedClusterAddOn did not converge back to Available with active metrics federation")
 	})
 }
