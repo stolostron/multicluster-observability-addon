@@ -1,4 +1,4 @@
-{{- if and .Values.tlsProfileEnabled (or .Values.platformEnabled .Values.userWorkloadsEnabled) }}
+{{- if and .Values.tlsProfileEnabled (not .Values.hostedMode) (or .Values.platformEnabled .Values.userWorkloadsEnabled) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

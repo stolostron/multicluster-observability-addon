@@ -48,6 +48,7 @@ type MetricsValues struct {
 	NodeSelector                  map[string]string                 `json:"nodeSelector"`
 	NodeExporter                  NodeExporterValues                `json:"nodeExporter"`
 	ThanosOperator                ThanosOperatorValues              `json:"thanosOperator"`
+	HostedMode                    bool                              `json:"hostedMode"`
 	TLSProfileEnabled             bool                              `json:"tlsProfileEnabled"`
 	TLSMinVersion                 string                            `json:"tlsMinVersion,omitempty"`
 	TLSCipherSuites               string                            `json:"tlsCipherSuites,omitempty"`
@@ -146,6 +147,7 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 			HostPort:     opts.NodeExporter.HostPort,
 			InternalPort: opts.NodeExporter.InternalPort,
 		},
+		HostedMode:          opts.HostedMode,
 		TLSProfileEnabled:   opts.TLSProfileEnabled,
 		TLSMinVersion:       opts.TLSMinVersion,
 		TLSCipherSuites:     opts.TLSCipherSuites,
