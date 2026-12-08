@@ -99,6 +99,16 @@ func IsOCPVersionAtLeast(cluster *clusterv1.ManagedCluster, major int) bool {
 	return majorVal >= major
 }
 
+// IsHostedMode checks whether the ManagedCluster uses a Hosted klusterlet deployment mode.
+// In Hosted mode the OCM registration agent runs on the hub, not on the spoke, so resources
+// it creates (e.g. ocm-tls-profile ConfigMap) exist only on the hub side.
+func IsHostedMode(cluster *clusterv1.ManagedCluster) bool {
+	if cluster == nil {
+		return false
+	}
+	return cluster.Annotations[addoncfg.KlusterletDeployModeAnnotation] == addoncfg.KlusterletDeployModeHosted
+}
+
 func VendorIsOverridden(cluster *clusterv1.ManagedCluster) string {
 	vendorOverride := cluster.Annotations[addoncfg.VendorOverrideAnnotationKey]
 	if vendorOverride != "" {

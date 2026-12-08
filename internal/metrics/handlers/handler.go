@@ -165,30 +165,64 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 		}
 	}
 
-	// Read TLS profile from ManifestWork feedback (OCP 5.0+ only — the ocm-tls-profile
-	// ConfigMap is populated by the OCM registration agent which is not present on older clusters).
+	// Read TLS profile (OCP 5.0+ only — the ocm-tls-profile ConfigMap is populated by the
+	// OCM registration agent which is not present on older clusters).
+	//
+	// In Hosted klusterlet mode the registration agent runs on the hub, so the ConfigMap
+	// exists only on the hub side. We read it directly from the hub API instead of relying
+	// on ManifestWork feedback, and we skip the template so the work agent does not try to
+	// observe a resource that will never exist on the spoke.
+	isHostedMode := common.IsHostedMode(managedCluster)
+	ret.HostedMode = isHostedMode
 	if common.IsOCPVersionAtLeast(managedCluster, 5) {
 		ret.TLSProfileEnabled = true
-		tlsProfileCM := workv1.ResourceIdentifier{
-			Group:     "",
-			Resource:  "configmaps",
-			Name:      addoncfg.TLSProfileConfigMapName,
-			Namespace: addoncfg.TLSProfileConfigMapNamespace,
-		}
-		var tlsFeedback []workv1.FeedbackValue
-		if feedback, tlsErr := common.GetFeedbackValuesForResources(ctx, o.Client, managedCluster.Name, addoncfg.Name, tlsProfileCM); tlsErr != nil {
-			return ret, fmt.Errorf("failed to get TLS profile feedback: %w", tlsErr)
+		if isHostedMode {
+			// Hosted mode: read the ConfigMap directly from the hub API server.
+			var cm corev1.ConfigMap
+			cmKey := types.NamespacedName{
+				Namespace: addoncfg.TLSProfileConfigMapNamespace,
+				Name:      addoncfg.TLSProfileConfigMapName,
+			}
+			switch tlsErr := o.Client.Get(ctx, cmKey, &cm); {
+			case tlsErr == nil:
+				if v, ok := cm.Data[addoncfg.TLSMinVersionDataKey]; ok {
+					ret.TLSMinVersion = v
+				}
+				if v, ok := cm.Data[addoncfg.TLSCipherSuitesDataKey]; ok {
+					ret.TLSCipherSuites = v
+				}
+				if v, ok := cm.Data[addoncfg.TLSGroupsDataKey]; ok {
+					ret.TLSGroups = v
+				}
+			case apierrors.IsNotFound(tlsErr):
+				// ConfigMap not found on hub — fall back to defaults (no TLS restrictions).
+				o.Logger.V(2).Info("ocm-tls-profile ConfigMap not found on hub, using defaults", "cluster", managedCluster.Name)
+			default:
+				return ret, fmt.Errorf("failed to read TLS profile ConfigMap from hub: %w", tlsErr)
+			}
 		} else {
-			tlsFeedback = feedback[tlsProfileCM]
-		}
-		if minVersionValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSMinVersionFeedbackName); len(minVersionValues) > 0 && minVersionValues[0].Value.String != nil {
-			ret.TLSMinVersion = *minVersionValues[0].Value.String
-		}
-		if cipherValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSCipherSuitesFeedbackName); len(cipherValues) > 0 && cipherValues[0].Value.String != nil {
-			ret.TLSCipherSuites = *cipherValues[0].Value.String
-		}
-		if groupValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSGroupsFeedbackName); len(groupValues) > 0 && groupValues[0].Value.String != nil {
-			ret.TLSGroups = *groupValues[0].Value.String
+			// Non-hosted: read TLS profile from ManifestWork feedback on the spoke.
+			tlsProfileCM := workv1.ResourceIdentifier{
+				Group:     "",
+				Resource:  "configmaps",
+				Name:      addoncfg.TLSProfileConfigMapName,
+				Namespace: addoncfg.TLSProfileConfigMapNamespace,
+			}
+			var tlsFeedback []workv1.FeedbackValue
+			if feedback, tlsErr := common.GetFeedbackValuesForResources(ctx, o.Client, managedCluster.Name, addoncfg.Name, tlsProfileCM); tlsErr != nil {
+				return ret, fmt.Errorf("failed to get TLS profile feedback: %w", tlsErr)
+			} else {
+				tlsFeedback = feedback[tlsProfileCM]
+			}
+			if minVersionValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSMinVersionFeedbackName); len(minVersionValues) > 0 && minVersionValues[0].Value.String != nil {
+				ret.TLSMinVersion = *minVersionValues[0].Value.String
+			}
+			if cipherValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSCipherSuitesFeedbackName); len(cipherValues) > 0 && cipherValues[0].Value.String != nil {
+				ret.TLSCipherSuites = *cipherValues[0].Value.String
+			}
+			if groupValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSGroupsFeedbackName); len(groupValues) > 0 && groupValues[0].Value.String != nil {
+				ret.TLSGroups = *groupValues[0].Value.String
+			}
 		}
 	}
 

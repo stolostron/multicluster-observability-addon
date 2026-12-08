@@ -103,6 +103,10 @@ const (
 	TLSGroupsFeedbackName        = "groups"
 	TLSGroupsFeedbackPath        = ".data.groups"
 	TLSDefaultMinVersion         = "VersionTLS12"
+	// ConfigMap data keys — used when reading the ConfigMap directly (e.g. hosted mode).
+	TLSMinVersionDataKey   = "minTLSVersion"
+	TLSCipherSuitesDataKey = "cipherSuites"
+	TLSGroupsDataKey       = "groups"
 
 	PrometheusRulesResource = "prometheusrules"
 	RsProbeKey              = "ruleName"
@@ -110,6 +114,11 @@ const (
 
 	VendorOverrideAnnotationKey = "mcoa-override-vendor"
 	AnnotationOriginalResource  = "mcoa.openshift.io/original-resource"
+
+	// Hosted klusterlet mode: when this annotation is "Hosted", the OCM registration agent
+	// runs on the hub rather than the spoke, so resources it creates exist on the hub only.
+	KlusterletDeployModeAnnotation = "import.open-cluster-management.io/klusterlet-deploy-mode"
+	KlusterletDeployModeHosted     = "Hosted"
 )
 
 var (

@@ -475,6 +475,58 @@ func Test_AgentHealthProber_RightSizingNonOpenShift(t *testing.T) {
 	})
 }
 
+// Test_AgentHealthProber_HostedMode verifies that the healthChecker succeeds for
+// hosted-mode clusters even when no TLS profile feedback fields are present. In hosted
+// mode, the ocm-tls-profile ConfigMap is not included in the ManifestWork (the template
+// is skipped), so no TLS feedback is collected. The healthChecker must not fail because
+// of absent TLS feedback.
+func Test_AgentHealthProber_HostedMode(t *testing.T) {
+	managedCluster := addontesting.NewManagedCluster("cluster-1")
+	managedCluster.Labels = map[string]string{
+		"vendor": "OpenShift",
+	}
+	managedCluster.Annotations = map[string]string{
+		addoncfg.KlusterletDeployModeAnnotation: addoncfg.KlusterletDeployModeHosted,
+	}
+	managedClusterAddOn := addontesting.NewAddon("test", "cluster-1")
+	aodc := newAddonDeploymentConfig()
+	addPlatformMetricsCustomizedVariables(aodc)
+	addAODCConfigReference(managedClusterAddOn, aodc)
+
+	healthProber := HealthProber(newTestGetter(aodc), logr.Discard())
+
+	// Supply only the platform PrometheusAgent and ScrapeConfig feedback, no TLS feedback.
+	// In hosted mode, the TLS ConfigMap template is not rendered, so no TLS feedback appears.
+	status := "True"
+	err := healthProber.WorkProber.HealthChecker(
+		[]agent.FieldResult{
+			{
+				ResourceIdentifier: workv1.ResourceIdentifier{
+					Group:     cooprometheusv1alpha1.SchemeGroupVersion.Group,
+					Resource:  cooprometheusv1alpha1.PrometheusAgentName,
+					Name:      mconfig.PlatformMetricsCollectorApp,
+					Namespace: addonfactory.AddonDefaultInstallNamespace,
+				},
+				FeedbackResult: workv1.StatusFeedbackResult{
+					Values: []workv1.FeedbackValue{
+						{
+							Name: addoncfg.PaProbeKey,
+							Value: workv1.FieldValue{
+								Type:   workv1.String,
+								String: &status,
+							},
+						},
+					},
+				},
+			},
+			scrapeConfigFieldResult(),
+		}, managedCluster, managedClusterAddOn)
+
+	require.NoError(t, err, "healthChecker should succeed for hosted-mode cluster without TLS feedback")
+	assert.InDelta(t, 1.0, testutil.ToFloat64(addonmetrics.HealthCheckStatus.WithLabelValues("cluster-1", addonmetrics.SubsystemOverall)), 0.001)
+	assert.InDelta(t, 1.0, testutil.ToFloat64(addonmetrics.HealthCheckStatus.WithLabelValues("cluster-1", addonmetrics.SubsystemMetrics)), 0.001)
+}
+
 func endpointMonitoringOperatorFieldResult(availableReplicas int64) agent.FieldResult {
 	return agent.FieldResult{
 		ResourceIdentifier: workv1.ResourceIdentifier{
