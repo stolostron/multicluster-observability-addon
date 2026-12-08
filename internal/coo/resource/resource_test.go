@@ -148,8 +148,9 @@ func TestAllPossibleDashboardNames(t *testing.T) {
 }
 
 // allDashboardNames is the exact, sorted set of dashboard names that every
-// builder combined is expected to produce. Update it only when a dashboard is
-// intentionally added, renamed, or removed.
+// builder combined is expected to produce, plus any retiredDashboardNames
+// kept around so cleanupOrphanDashboards can still recognize and delete them.
+// Update it only when a dashboard is intentionally added, renamed, or removed.
 var allDashboardNames = []string{
 	"acm-alert-analysis",
 	"acm-alerts-by-cluster",
@@ -181,6 +182,7 @@ var allDashboardNames = []string{
 	"acm-virtual-machines-service-level",
 	"acm-virtual-machines-top-consumers",
 	"acm-virtual-machines-utilization",
+	"api-server-overview", // retired, kept for upgrade cleanup; see retiredDashboardNames
 	"etcd-overview",
 	"k8s-apiserver",
 	"k8s-compute-resources-cluster",

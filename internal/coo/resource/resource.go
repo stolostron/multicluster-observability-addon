@@ -644,6 +644,15 @@ var (
 	knownDashboardNamesOnce sync.Once
 )
 
+// retiredDashboardNames lists dashboard CR names that a previous builder used
+// to produce but no current builder emits anymore. cleanupOrphanDashboards
+// only deletes names it recognizes, so without this a retired dashboard would
+// never be cleaned up and would linger alongside its replacement after an
+// upgrade.
+var retiredDashboardNames = map[string]struct{}{
+	"api-server-overview": {}, // replaced by k8s-apiserver (ACM-50282)
+}
+
 func allPossibleDashboardNames() map[string]struct{} {
 	knownDashboardNamesOnce.Do(func() {
 		allBuilders := []func() ([]persesv1.PersesDashboard, error){
@@ -660,6 +669,9 @@ func allPossibleDashboardNames() map[string]struct{} {
 		}
 
 		knownDashboardNames = map[string]struct{}{}
+		for name := range retiredDashboardNames {
+			knownDashboardNames[name] = struct{}{}
+		}
 		for _, fn := range allBuilders {
 			dbs, err := fn()
 			if err != nil {
