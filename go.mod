@@ -6,11 +6,11 @@ require (
 	github.com/ViaQ/logerr/v2 v2.1.0
 	github.com/go-logr/logr v1.4.4
 	github.com/open-telemetry/opentelemetry-operator v0.148.0
-	github.com/openshift/api v0.0.0-20260619095050-5346161d1bf2
+	github.com/openshift/api v0.0.0-20261023091600-9809689a2448
 	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20250626181834-6b13ce208eb8 // release-6.3
 	github.com/openshift/controller-runtime-common v0.0.0-20260428152732-64ee174f5e2e
 	github.com/openshift/hypershift/api v0.0.0-20250704153439-028227b53766
-	github.com/openshift/library-go v0.0.0-20260713143403-795ac1a480b5
+	github.com/openshift/library-go v0.0.0-20261109153404-875016c9e2f8
 	github.com/operator-framework/api v0.42.0
 	github.com/perses/perses v0.55.0
 	github.com/perses/perses-operator v0.5.0
@@ -28,7 +28,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/thanos-community/thanos-operator v0.0.0-20261029071342-1a9a0ab18a9f
 	k8s.io/api v0.37.2
-	k8s.io/apiextensions-apiserver v0.37.0
+	k8s.io/apiextensions-apiserver v0.37.1
 	k8s.io/apimachinery v0.37.2
 	k8s.io/client-go v0.37.2
 	k8s.io/component-base v0.37.1

@@ -41,6 +41,9 @@ spec:
         {{- if .Values.tlsCipherSuites }}
         - --tls-cipher-suites={{ .Values.tlsCipherSuites }}
         {{- end }}
+        {{- if .Values.tlsCurvePreferences }}
+        - --tls-curve-preferences={{ .Values.tlsCurvePreferences }}
+        {{- end }}
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8443

@@ -325,6 +325,10 @@ func getTLSProfileProbeFields() []agent.ProbeField {
 							Name: addoncfg.TLSCipherSuitesFeedbackName,
 							Path: addoncfg.TLSCipherSuitesFeedbackPath,
 						},
+						{
+							Name: addoncfg.TLSGroupsFeedbackName,
+							Path: addoncfg.TLSGroupsFeedbackPath,
+						},
 					},
 				},
 			},

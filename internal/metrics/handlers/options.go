@@ -40,6 +40,10 @@ type Options struct {
 	TLSProfileEnabled        bool
 	TLSMinVersion            string
 	TLSCipherSuites          string
+	// TLSGroups holds the comma-separated IANA TLS group names from the
+	// ocm-tls-profile ConfigMap `groups` key (empty until the
+	// tls-profile-sync writer publishes it).
+	TLSGroups string
 
 	ThanosOperatorEnabled bool
 
