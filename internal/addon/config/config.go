@@ -100,6 +100,8 @@ const (
 	TLSMinVersionFeedbackPath    = ".data.minTLSVersion"
 	TLSCipherSuitesFeedbackName  = "cipherSuites"
 	TLSCipherSuitesFeedbackPath  = ".data.cipherSuites"
+	TLSGroupsFeedbackName        = "groups"
+	TLSGroupsFeedbackPath        = ".data.groups"
 	TLSDefaultMinVersion         = "VersionTLS12"
 
 	PrometheusRulesResource = "prometheusrules"

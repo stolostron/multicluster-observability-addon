@@ -92,6 +92,28 @@ func GetOrCreateTLSConfig(ctx context.Context) (func(*tls.Config), error) {
 	return tlsConfig, nil
 }
 
+// TLSGroupsToCurvePreferences converts a comma-separated list of IANA TLS
+// group names (the `groups` key of the ocm-tls-profile ConfigMap) into a
+// comma-separated list of numeric crypto/tls CurveID values, as expected by
+// the kube-rbac-proxy --tls-curve-preferences flag. Unknown group names are
+// skipped and logged.
+func TLSGroupsToCurvePreferences(groups string) string {
+	if groups == "" {
+		return ""
+	}
+
+	curveIDs, unrecognized := libgocrypto.TLSGroupsToCurvePreferences(strings.Split(groups, ","))
+	if len(unrecognized) > 0 {
+		log.Info("TLS groups contain unsupported values that will be ignored", "groups", unrecognized)
+	}
+
+	curvePreferences := make([]string, 0, len(curveIDs))
+	for _, curveID := range curveIDs {
+		curvePreferences = append(curvePreferences, strconv.Itoa(int(curveID)))
+	}
+	return strings.Join(curvePreferences, ",")
+}
+
 // GetTLSVersionAndCiphers returns the TLS min version
 // and comma-separated IANA cipher suites from the cluster TLS profile.
 func GetTLSVersionAndCiphers(ctx context.Context) (minVersion string, cipherSuites string, err error) {

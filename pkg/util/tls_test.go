@@ -245,6 +245,27 @@ func TestSetTLSSecurityConfiguration_OverwriteExisting(t *testing.T) {
 	assert.Equal(t, 1, versionCount, "should overwrite not duplicate --tls-min-version")
 }
 
+func TestTLSGroupsToCurvePreferences(t *testing.T) {
+	tests := []struct {
+		name   string
+		groups string
+		want   string
+	}{
+		{name: "empty", groups: "", want: ""},
+		{name: "single group", groups: "X25519", want: "29"},
+		{name: "multiple groups", groups: "X25519,secp256r1,secp384r1,secp521r1", want: "29,23,24,25"},
+		{name: "ML-KEM hybrid groups", groups: "X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024", want: "4588,4587,4589"},
+		{name: "unknown groups are skipped", groups: "X25519,not-a-group,secp384r1", want: "29,24"},
+		{name: "only unknown groups", groups: "foo,bar", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, TLSGroupsToCurvePreferences(tt.groups))
+		})
+	}
+}
+
 func resetTLSState() {
 	tlsProfileSpec = nil
 	tlsConfig = nil

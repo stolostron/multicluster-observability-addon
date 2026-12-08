@@ -1,6 +1,7 @@
 package manifests_test
 
 import (
+	"encoding/json"
 	"net/url"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/handlers"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/manifests"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -57,6 +59,36 @@ func TestBuildValues(t *testing.T) {
 				assert.False(t, values.PlatformEnabled)
 				assert.True(t, values.UserWorkloadsEnabled)
 				assert.NotEmpty(t, values.UserWorkload.PrometheusAgentSpec)
+			},
+		},
+		"with TLS groups": {
+			Options: handlers.Options{
+				IsOpenShiftVendor: true,
+				TLSMinVersion:     "VersionTLS12",
+				TLSCipherSuites:   "TLS_AES_128_GCM_SHA256",
+				TLSGroups:         "X25519,secp256r1,not-a-group",
+				Platform: handlers.Collector{
+					PrometheusAgent: &cooprometheusv1alpha1.PrometheusAgent{
+						Spec: cooprometheusv1alpha1.PrometheusAgentSpec{
+							CommonPrometheusFields: cooprometheusv1.CommonPrometheusFields{
+								LogLevel: "info",
+								Containers: []corev1.Container{
+									{Name: "kube-rbac-proxy"},
+								},
+							},
+						},
+					},
+				},
+			},
+			Expect: func(t *testing.T, values *manifests.MetricsValues) {
+				// unknown group names are dropped, known ones map to numeric CurveIDs
+				assert.Equal(t, "29,23", values.TLSCurvePreferences)
+
+				var agentSpec cooprometheusv1alpha1.PrometheusAgentSpec
+				require.NoError(t, json.Unmarshal([]byte(values.Platform.PrometheusAgentSpec.Data), &agentSpec))
+				assert.Contains(t, agentSpec.Containers[0].Args, "--tls-min-version=VersionTLS12")
+				assert.Contains(t, agentSpec.Containers[0].Args, "--tls-cipher-suites=TLS_AES_128_GCM_SHA256")
+				assert.Contains(t, agentSpec.Containers[0].Args, "--tls-curve-preferences=29,23")
 			},
 		},
 		"image overrides": {

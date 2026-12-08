@@ -187,6 +187,9 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 		if cipherValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSCipherSuitesFeedbackName); len(cipherValues) > 0 && cipherValues[0].Value.String != nil {
 			ret.TLSCipherSuites = *cipherValues[0].Value.String
 		}
+		if groupValues := common.FilterFeedbackValuesByName(tlsFeedback, addoncfg.TLSGroupsFeedbackName); len(groupValues) > 0 && groupValues[0].Value.String != nil {
+			ret.TLSGroups = *groupValues[0].Value.String
+		}
 	}
 
 	caTargetName := config.GetHubMtlsCASecretName(config.GetTrimmedClusterID(ret.HubClusterID))

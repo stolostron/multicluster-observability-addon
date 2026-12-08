@@ -128,6 +128,9 @@ spec:
           {{- if .Values.tlsCipherSuites }}
           - '--tls-cipher-suites={{ .Values.tlsCipherSuites }}'
           {{- end }}
+          {{- if .Values.tlsCurvePreferences }}
+          - '--tls-curve-preferences={{ .Values.tlsCurvePreferences }}'
+          {{- end }}
       {{- end }}
       dnsPolicy: ClusterFirst
       {{- if .Values.nodeSelector }}

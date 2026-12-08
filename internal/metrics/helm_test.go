@@ -326,6 +326,12 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 				assert.NotNil(t, cooOperator)
 				assert.NotNil(t, emoDeployment)
 
+				// The TLS profile feedback must reach the kube-rbac-proxy sidecar args
+				// on the rendered operator deployments and the agent CR.
+				assertKubeRBACProxyTLSArgs(t, "prometheus-operator", cooOperator.Spec.Template.Spec.Containers)
+				assertKubeRBACProxyTLSArgs(t, "endpoint-monitoring-operator", emoDeployment.Spec.Template.Spec.Containers)
+				assertKubeRBACProxyTLSArgs(t, agent[0].GetName(), agent[0].Spec.Containers)
+
 				// Verify always-required and trigger flags on the endpoint-monitoring-operator container
 				var clusterNameArg, clusterIDArg string
 				var hubAlertmanagerURL, hubAlertmanagerCA, hubAlertmanagerCert, hubAlertmanagerAccessor string
@@ -1581,6 +1587,24 @@ func fakeGetValues(k8s client.Client, platformMetrics, userWorkloadMetrics bool,
 	}
 }
 
+// assertKubeRBACProxyTLSArgs verifies that the kube-rbac-proxy container
+// carries the TLS profile flags derived from the ocm-tls-profile feedback.
+func assertKubeRBACProxyTLSArgs(t *testing.T, owner string, containers []corev1.Container) {
+	t.Helper()
+
+	var rbacProxy *corev1.Container
+	for i, c := range containers {
+		if c.Name == "kube-rbac-proxy" {
+			rbacProxy = &containers[i]
+			break
+		}
+	}
+	require.NotNil(t, rbacProxy, "kube-rbac-proxy sidecar missing on %s", owner)
+	assert.Contains(t, rbacProxy.Args, "--tls-min-version=VersionTLS13")
+	assert.Contains(t, rbacProxy.Args, "--tls-cipher-suites=TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384")
+	assert.Contains(t, rbacProxy.Args, "--tls-curve-preferences=29,23")
+}
+
 func newConfigReference(obj client.Object) addonapiv1beta1.ConfigReference {
 	resource := strings.ToLower(obj.GetObjectKind().GroupVersionKind().Kind) + "s"
 
@@ -1712,9 +1736,10 @@ func newManifestWork(name string) *workv1.ManifestWork {
 					},
 					{
 						ResourceMeta: workv1.ManifestResourceMeta{
-							Group:    "",
-							Resource: "configmaps",
-							Name:     addoncfg.TLSProfileConfigMapName,
+							Group:     "",
+							Resource:  "configmaps",
+							Name:      addoncfg.TLSProfileConfigMapName,
+							Namespace: addoncfg.TLSProfileConfigMapNamespace,
 						},
 						StatusFeedbacks: workv1.StatusFeedbackResult{
 							Values: []workv1.FeedbackValue{
@@ -1730,6 +1755,13 @@ func newManifestWork(name string) *workv1.ManifestWork {
 									Value: workv1.FieldValue{
 										Type:   workv1.String,
 										String: ptr.To("TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384"),
+									},
+								},
+								{
+									Name: addoncfg.TLSGroupsFeedbackName,
+									Value: workv1.FieldValue{
+										Type:   workv1.String,
+										String: ptr.To("X25519,secp256r1"),
 									},
 								},
 							},

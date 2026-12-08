@@ -10,6 +10,7 @@ import (
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/handlers"
+	"github.com/stolostron/multicluster-observability-addon/pkg/util"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 )
@@ -50,6 +51,7 @@ type MetricsValues struct {
 	TLSProfileEnabled             bool                              `json:"tlsProfileEnabled"`
 	TLSMinVersion                 string                            `json:"tlsMinVersion,omitempty"`
 	TLSCipherSuites               string                            `json:"tlsCipherSuites,omitempty"`
+	TLSCurvePreferences           string                            `json:"tlsCurvePreferences,omitempty"`
 	MonitoringStackPatches        []MonitoringStackPatchValues      `json:"monitoringStackPatches"`
 	PrometheusServerRemoteWrite   []cooprometheusv1.RemoteWriteSpec `json:"prometheusServerRemoteWrite,omitempty"`
 	AlertmanagerProxyURL          string                            `json:"alertmanagerProxyURL,omitempty"`
@@ -109,6 +111,11 @@ type ConfigValue struct {
 }
 
 func BuildValues(opts handlers.Options) (*MetricsValues, error) {
+	// Convert the IANA group names from the tlsGroups feedback to numeric
+	// CurveIDs once, so the Helm value and the injected kube-rbac-proxy args
+	// cannot diverge.
+	curvePreferences := util.TLSGroupsToCurvePreferences(opts.TLSGroups)
+
 	ret := &MetricsValues{
 		PrometheusControllerID:         config.PrometheusControllerID,
 		PrometheusCAConfigMapName:      config.PrometheusCAConfigMapName,
@@ -139,9 +146,10 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 			HostPort:     opts.NodeExporter.HostPort,
 			InternalPort: opts.NodeExporter.InternalPort,
 		},
-		TLSProfileEnabled: opts.TLSProfileEnabled,
-		TLSMinVersion:     opts.TLSMinVersion,
-		TLSCipherSuites:   opts.TLSCipherSuites,
+		TLSProfileEnabled:   opts.TLSProfileEnabled,
+		TLSMinVersion:       opts.TLSMinVersion,
+		TLSCipherSuites:     opts.TLSCipherSuites,
+		TLSCurvePreferences: curvePreferences,
 	}
 
 	if opts.HubEndpoint != "" {
@@ -159,8 +167,8 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 		configureAgentForNonOCP(opts.UserWorkloads.PrometheusAgent)
 	}
 
-	configureKubeRBACProxyTLS(opts.Platform.PrometheusAgent, opts.TLSMinVersion, opts.TLSCipherSuites)
-	configureKubeRBACProxyTLS(opts.UserWorkloads.PrometheusAgent, opts.TLSMinVersion, opts.TLSCipherSuites)
+	configureKubeRBACProxyTLS(opts.Platform.PrometheusAgent, opts.TLSMinVersion, opts.TLSCipherSuites, curvePreferences)
+	configureKubeRBACProxyTLS(opts.UserWorkloads.PrometheusAgent, opts.TLSMinVersion, opts.TLSCipherSuites, curvePreferences)
 
 	// Build Prometheus Agent Spec for Platform
 	if opts.IsPlatformEnabled() {
@@ -462,8 +470,8 @@ func configureAgentForOCP(agent *cooprometheusv1alpha1.PrometheusAgent) {
 	}
 }
 
-func configureKubeRBACProxyTLS(agent *cooprometheusv1alpha1.PrometheusAgent, minVersion, cipherSuites string) {
-	if agent == nil || (minVersion == "" && cipherSuites == "") {
+func configureKubeRBACProxyTLS(agent *cooprometheusv1alpha1.PrometheusAgent, minVersion, cipherSuites, curvePreferences string) {
+	if agent == nil || (minVersion == "" && cipherSuites == "" && curvePreferences == "") {
 		return
 	}
 
@@ -476,6 +484,10 @@ func configureKubeRBACProxyTLS(agent *cooprometheusv1alpha1.PrometheusAgent, min
 			if cipherSuites != "" {
 				agent.Spec.Containers[i].Args = append(agent.Spec.Containers[i].Args,
 					fmt.Sprintf("--tls-cipher-suites=%s", cipherSuites))
+			}
+			if curvePreferences != "" {
+				agent.Spec.Containers[i].Args = append(agent.Spec.Containers[i].Args,
+					fmt.Sprintf("--tls-curve-preferences=%s", curvePreferences))
 			}
 			return
 		}

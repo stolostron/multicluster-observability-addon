@@ -432,6 +432,7 @@ func TestBuildOptions(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "VersionTLS13", opts.TLSMinVersion)
 				assert.Equal(t, "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384", opts.TLSCipherSuites)
+				assert.Equal(t, "X25519,secp256r1", opts.TLSGroups)
 			},
 		},
 		"user workloads collection is enabled": {
@@ -1006,6 +1007,13 @@ func newManifestWork(name string) *workv1.ManifestWork {
 									Value: workv1.FieldValue{
 										Type:   workv1.String,
 										String: ptr.To("TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384"),
+									},
+								},
+								{
+									Name: addoncfg.TLSGroupsFeedbackName,
+									Value: workv1.FieldValue{
+										Type:   workv1.String,
+										String: ptr.To("X25519,secp256r1"),
 									},
 								},
 							},
