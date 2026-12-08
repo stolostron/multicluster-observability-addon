@@ -70,10 +70,14 @@ type promResponse struct {
 }
 
 //nolint:testifylint // c is an *assert.CollectT passed from require.EventuallyWithT callbacks
-func queryPrometheus(c *assert.CollectT, httpClient *http.Client, hubURL, promQL string) ([]promSample, bool) {
+func queryPrometheus(ctx context.Context, c *assert.CollectT, httpClient *http.Client, hubURL, promQL string) ([]promSample, bool) {
 	queryURL := fmt.Sprintf("%s/api/v1/query?query=%s", hubURL, url.QueryEscape(promQL))
-	resp, reqErr := httpClient.Get(queryURL)
-	if !assert.NoError(c, reqErr, "HTTP GET to Hub Prometheus failed for query %s", promQL) {
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+	if !assert.NoError(c, reqErr, "Failed to create HTTP request for query %s", promQL) {
+		return nil, false
+	}
+	resp, doErr := httpClient.Do(req)
+	if !assert.NoError(c, doErr, "HTTP GET to Hub Prometheus failed for query %s", promQL) {
 		return nil, false
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -328,7 +332,7 @@ func TestMetricsFederation(t *testing.T) {
 	k8sClient, err := client.New(config, client.Options{Scheme: scheme})
 	require.NoError(t, err, "Failed to create k8s client")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 22*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
 	defer cancel()
 
 	t.Log("=== Step 1: Validating prerequisites on Hub ===")
@@ -450,7 +454,7 @@ func TestMetricsFederation(t *testing.T) {
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		samples, ok := queryPrometheus(c, httpClient, hubURL, `up{cluster="local-cluster",job="prometheus"} == 1`)
+		samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `up{cluster="local-cluster",job="prometheus"} == 1`)
 		if !ok {
 			return
 		}
@@ -494,6 +498,25 @@ func TestMetricsFederation(t *testing.T) {
 		})
 		require.NoError(t, err, "Failed to update platform-metrics ScrapeConfig on Hub")
 
+		if origParams != nil {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 1*time.Minute)
+				defer cancelCleanup()
+				restoreErr := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+					sc := &cooprometheusv1alpha1.ScrapeConfig{}
+					if getErr := k8sClient.Get(cleanupCtx, client.ObjectKey{
+						Namespace: hubNamespace,
+						Name:      "platform-metrics",
+					}, sc); getErr != nil {
+						return getErr
+					}
+					sc.Spec.Params = origParams
+					return k8sClient.Update(cleanupCtx, sc)
+				})
+				assert.NoError(t, restoreErr, "Failed to restore platform-metrics ScrapeConfig in cleanup")
+			})
+		}
+
 		// 2. Create a new ScrapeConfig 'platform-metrics-extra' on the Hub at runtime
 		extraSC := &cooprometheusv1alpha1.ScrapeConfig{
 			ObjectMeta: metav1.ObjectMeta{
@@ -519,31 +542,21 @@ func TestMetricsFederation(t *testing.T) {
 				},
 			},
 		}
+		var createdExtraSC bool
 		err = k8sClient.Create(ctx, extraSC)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdExtraSC = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create platform-metrics-extra ScrapeConfig on Hub")
 		}
-
-		t.Cleanup(func() {
-			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 1*time.Minute)
-			defer cancelCleanup()
-
-			_ = k8sClient.Delete(cleanupCtx, extraSC)
-
-			if origParams != nil {
-				_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-					sc := &cooprometheusv1alpha1.ScrapeConfig{}
-					if getErr := k8sClient.Get(cleanupCtx, client.ObjectKey{
-						Namespace: hubNamespace,
-						Name:      "platform-metrics",
-					}, sc); getErr != nil {
-						return getErr
-					}
-					sc.Spec.Params = origParams
-					return k8sClient.Update(cleanupCtx, sc)
-				})
-			}
-		})
+		if createdExtraSC {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 1*time.Minute)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, extraSC))
+				assert.NoError(t, delErr, "Failed to delete platform-metrics-extra ScrapeConfig in cleanup")
+			})
+		}
 
 		// 3. Assert both ScrapeConfigs are propagated to the spoke namespace
 		t.Log("=== Asserting mutated and newly added ScrapeConfigs are propagated to spoke ===")
@@ -570,12 +583,12 @@ func TestMetricsFederation(t *testing.T) {
 		// 4. Assert newly configured metrics from both mutated and added ScrapeConfigs appear in Hub Prometheus
 		t.Log("=== Asserting newly federated metrics arrive in Hub Prometheus ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			if _, ok := queryPrometheus(c, httpClient, hubURL, `prometheus_build_info{cluster="local-cluster"} == 1`); !ok {
+			if _, ok := queryPrometheus(ctx, c, httpClient, hubURL, `prometheus_build_info{cluster="local-cluster"} == 1`); !ok {
 				return
 			}
-			_, ok := queryPrometheus(c, httpClient, hubURL, `go_goroutines{cluster="local-cluster"} > 0`)
+			_, ok := queryPrometheus(ctx, c, httpClient, hubURL, `go_goroutines{cluster="local-cluster"} > 0`)
 			assert.True(c, ok, "Expected go_goroutines metric from platform-metrics-extra ScrapeConfig")
-		}, 3*time.Minute, 5*time.Second, "Hub Prometheus did not receive metrics from dynamically reloaded ScrapeConfigs")
+		}, 4*time.Minute, 5*time.Second, "Hub Prometheus did not receive metrics from dynamically reloaded ScrapeConfigs")
 
 		// 5. Assert prometheus-config-reloader reloaded Prometheus in-place with zero container restarts
 		currentPod := &corev1.Pod{}
@@ -694,8 +707,12 @@ func TestMetricsFederation(t *testing.T) {
 		}
 		var proxyActiveTime float64
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			resp, reqErr := httpClient.Get(proxyStatsURL)
-			if !assert.NoError(c, reqErr, "HTTP GET to proxy /stats failed") {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, proxyStatsURL, nil)
+			if !assert.NoError(c, reqErr, "Failed to create HTTP request to proxy /stats") {
+				return
+			}
+			resp, doErr := httpClient.Do(req)
+			if !assert.NoError(c, doErr, "HTTP GET to proxy /stats failed") {
 				return
 			}
 			defer func() { _ = resp.Body.Close() }()
@@ -717,7 +734,7 @@ func TestMetricsFederation(t *testing.T) {
 		// 6. Assert Data-Plane: Hub Prometheus receives fresh federated metrics via mTLS over tunnel
 		t.Log("=== Step 6d: Asserting Hub Prometheus receives fresh federated metrics via mTLS ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			samples, ok := queryPrometheus(c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
@@ -866,7 +883,7 @@ func TestMetricsFederation(t *testing.T) {
 		// 6. Assert PrometheusAgent recovers connection to Hub Prometheus receiver with rotated certs
 		t.Log("=== Asserting PrometheusAgent recovers mTLS connection and delivers fresh metrics ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			samples, ok := queryPrometheus(c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
@@ -910,9 +927,20 @@ func TestMetricsFederation(t *testing.T) {
 				},
 			},
 		}
+		var createdNS bool
 		err := k8sClient.Create(ctx, uwmNS)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdNS = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create openshift-user-workload-monitoring namespace")
+		}
+		if createdNS {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, uwmNS))
+				assert.NoError(t, delErr, "Failed to delete openshift-user-workload-monitoring namespace in cleanup")
+			})
 		}
 
 		// 1. Deploy mock application workload Service with service-ca serving certificate annotation
@@ -937,9 +965,26 @@ func TestMetricsFederation(t *testing.T) {
 				},
 			},
 		}
+		var createdService bool
 		err = k8sClient.Create(ctx, appService)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdService = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create sample-uwm-app Service")
+		}
+		if createdService {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, appService))
+				assert.NoError(t, delErr, "Failed to delete sample-uwm-app Service in cleanup")
+
+				tlsSecret := &corev1.Secret{}
+				tlsSecret.Namespace = uwmNamespace
+				tlsSecret.Name = "sample-uwm-app-tls"
+				delTLSErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, tlsSecret))
+				assert.NoError(t, delTLSErr, "Failed to delete sample-uwm-app-tls Secret in cleanup")
+			})
 		}
 
 		t.Log("=== Waiting for service-ca-operator to provision sample-uwm-app-tls Secret ===")
@@ -979,9 +1024,20 @@ http {
 `,
 			},
 		}
+		var createdConfigMap bool
 		err = k8sClient.Create(ctx, appConfigMap)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdConfigMap = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create sample-uwm-app-config ConfigMap")
+		}
+		if createdConfigMap {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, appConfigMap))
+				assert.NoError(t, delErr, "Failed to delete sample-uwm-app-config ConfigMap in cleanup")
+			})
 		}
 
 		appDeployment := &appsv1.Deployment{
@@ -1041,9 +1097,20 @@ http {
 				},
 			},
 		}
+		var createdDeployment bool
 		err = k8sClient.Create(ctx, appDeployment)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdDeployment = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create sample-uwm-app Deployment")
+		}
+		if createdDeployment {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, appDeployment))
+				assert.NoError(t, delErr, "Failed to delete sample-uwm-app Deployment in cleanup")
+			})
 		}
 
 		// 3. Create UWM ScrapeConfig on Hub targeting sample-uwm-app
@@ -1074,9 +1141,20 @@ http {
 				},
 			},
 		}
+		var createdSC bool
 		err = k8sClient.Create(ctx, uwmSC)
-		if err != nil && !k8serrors.IsAlreadyExists(err) {
+		if err == nil {
+			createdSC = true
+		} else if !k8serrors.IsAlreadyExists(err) {
 			require.NoError(t, err, "Failed to create uwm-custom-metrics ScrapeConfig on Hub")
+		}
+		if createdSC {
+			t.Cleanup(func() {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancelCleanup()
+				delErr := client.IgnoreNotFound(k8sClient.Delete(cleanupCtx, uwmSC))
+				assert.NoError(t, delErr, "Failed to delete uwm-custom-metrics ScrapeConfig in cleanup")
+			})
 		}
 
 		// 4. Enable userWorkloadMetricsCollection in AddOnDeploymentConfig
@@ -1085,6 +1163,35 @@ http {
 			hadUWMVar   bool
 			uwmCaptured bool
 		)
+		t.Cleanup(func() {
+			if !uwmCaptured {
+				return
+			}
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 1*time.Minute)
+			defer cancelCleanup()
+
+			cleanupErr := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+				aodc := &addonv1beta1.AddOnDeploymentConfig{}
+				if getErr := k8sClient.Get(cleanupCtx, client.ObjectKey{
+					Namespace: hubNamespace,
+					Name:      addonName,
+				}, aodc); getErr != nil {
+					return getErr
+				}
+				for i := range aodc.Spec.CustomizedVariables {
+					if aodc.Spec.CustomizedVariables[i].Name == "userWorkloadMetricsCollection" {
+						if hadUWMVar {
+							aodc.Spec.CustomizedVariables[i].Value = prevUWMVal
+						} else {
+							aodc.Spec.CustomizedVariables[i].Value = "disabled"
+						}
+					}
+				}
+				return k8sClient.Update(cleanupCtx, aodc)
+			})
+			assert.NoError(t, cleanupErr, "Failed to restore userWorkloadMetricsCollection in AddOnDeploymentConfig in cleanup")
+		})
+
 		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 			aodc := &addonv1beta1.AddOnDeploymentConfig{}
 			if getErr := k8sClient.Get(ctx, client.ObjectKey{
@@ -1119,38 +1226,6 @@ http {
 		})
 		require.NoError(t, err, "Failed to enable userWorkloadMetricsCollection in AddOnDeploymentConfig")
 
-		t.Cleanup(func() {
-			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 1*time.Minute)
-			defer cancelCleanup()
-
-			if uwmCaptured {
-				_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-					aodc := &addonv1beta1.AddOnDeploymentConfig{}
-					if getErr := k8sClient.Get(cleanupCtx, client.ObjectKey{
-						Namespace: hubNamespace,
-						Name:      addonName,
-					}, aodc); getErr != nil {
-						return getErr
-					}
-					for i := range aodc.Spec.CustomizedVariables {
-						if aodc.Spec.CustomizedVariables[i].Name == "userWorkloadMetricsCollection" {
-							if hadUWMVar {
-								aodc.Spec.CustomizedVariables[i].Value = prevUWMVal
-							} else {
-								aodc.Spec.CustomizedVariables[i].Value = "disabled"
-							}
-						}
-					}
-					return k8sClient.Update(cleanupCtx, aodc)
-				})
-			}
-
-			_ = k8sClient.Delete(cleanupCtx, uwmSC)
-			_ = k8sClient.Delete(cleanupCtx, appDeployment)
-			_ = k8sClient.Delete(cleanupCtx, appService)
-			_ = k8sClient.Delete(cleanupCtx, appConfigMap)
-		})
-
 		// 5. Assert user-workload-metrics-collector PrometheusAgent and Pod are deployed and Ready
 		t.Log("=== Asserting user-workload-metrics-collector PrometheusAgent and Pod reach Ready state ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -1176,7 +1251,7 @@ http {
 		// 6. Assert custom application metrics arrive at Hub Prometheus
 		t.Log("=== Asserting custom user workload metrics arrive at Hub Prometheus ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			samples, ok := queryPrometheus(c, httpClient, hubURL, `uwm_custom_app_requests_total{cluster="local-cluster",app="sample-uwm-app",env="e2e"} == 42`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `uwm_custom_app_requests_total{cluster="local-cluster",app="sample-uwm-app",env="e2e"} == 42`)
 			if !ok {
 				return
 			}
@@ -1219,7 +1294,7 @@ http {
 			}
 			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancelCleanup()
-			_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			restoreErr := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 				sc := &cooprometheusv1alpha1.ScrapeConfig{}
 				if getErr := k8sClient.Get(cleanupCtx, client.ObjectKey{
 					Namespace: hubNamespace,
@@ -1230,6 +1305,7 @@ http {
 				sc.Spec.Params = origPlatformParams
 				return k8sClient.Update(cleanupCtx, sc)
 			})
+			assert.NoError(t, restoreErr, "Failed to restore platform-metrics ScrapeConfig in cleanup")
 		})
 
 		// 2. Annotate ManagedCluster 'local-cluster' with mcoa-override-vendor: "Other"
@@ -1340,11 +1416,11 @@ http {
 		// 3. Assert host (node-exporter) and cluster (kube-state-metrics) metrics federation back to Hub Prometheus
 		t.Log("=== Asserting host and cluster metrics from Non-OCP stack arrive at Hub Prometheus ===")
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			nodeSamples, ok := queryPrometheus(c, httpClient, hubURL, `timestamp(node_cpu_seconds_total{cluster="local-cluster"})`)
+			nodeSamples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(node_cpu_seconds_total{cluster="local-cluster"})`)
 			if !ok || !assertSampleTimestampAfter(c, nodeSamples, switchTime, "node_cpu_seconds_total") {
 				return
 			}
-			podSamples, ok := queryPrometheus(c, httpClient, hubURL, `timestamp(kube_pod_status_phase{cluster="local-cluster"})`)
+			podSamples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(kube_pod_status_phase{cluster="local-cluster"})`)
 			if !ok {
 				return
 			}
@@ -1467,7 +1543,7 @@ http {
 				return
 			}
 			assert.Empty(c, mwList.Items, "All addon ManifestWorks in local-cluster should be deleted")
-		}, 4*time.Minute, 3*time.Second, "ManagedClusterAddOn or ManifestWorks were not deleted within timeout")
+		}, 3*time.Minute, 3*time.Second, "ManagedClusterAddOn or ManifestWorks were not deleted within timeout")
 
 		// 3. Assert spoke workload pods terminate cleanly and no orphaned cluster-scoped RBAC remains
 		t.Log("=== Asserting spoke pods terminate cleanly and no orphaned cluster-scoped RBAC remains ===")
@@ -1519,7 +1595,7 @@ http {
 					assert.Failf(c, "Orphaned ClusterRoleBinding found", "ClusterRoleBinding %s should be garbage collected", crb.Name)
 				}
 			}
-		}, 4*time.Minute, 3*time.Second, "Spoke pods or cluster-scoped RBAC were not cleaned up within timeout")
+		}, 3*time.Minute, 3*time.Second, "Spoke pods or cluster-scoped RBAC were not cleaned up within timeout")
 
 		// 4. Restore global Placement predicates and re-install ManagedClusterAddOn
 		t.Log("=== Re-installing ManagedClusterAddOn and asserting convergence back to Available ===")
@@ -1555,7 +1631,7 @@ http {
 			}
 			assert.True(c, available, "Expected re-installed ManagedClusterAddOn to reach Available=True, conditions: %+v", mcaCheck.Status.Conditions)
 
-			samples, ok := queryPrometheus(c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
+			samples, ok := queryPrometheus(ctx, c, httpClient, hubURL, `timestamp(up{cluster="local-cluster",job="prometheus"} == 1)`)
 			if !ok {
 				return
 			}
