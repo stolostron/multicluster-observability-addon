@@ -24,8 +24,10 @@ const (
 	// Detail selectors use =~ so a single selected value still matches.
 	wlCPUDetail = `cluster="$cluster", profile="$cpu_profile", namespace=~"$namespace", workload=~"$workload", workload_type=~"$workload_type"`
 	wlMemDetail = `cluster="$cluster", profile="$memory_profile", namespace=~"$namespace", workload=~"$workload", workload_type=~"$workload_type"`
-	podStatBy   = "cluster, profile, namespace, pod, workload, workload_type"
-	wlStatBy    = "cluster, profile, namespace, workload, workload_type"
+	// cpuCoreDecimals keeps sub-0.005 core values visible. Two places rounds them to 0.00.
+	cpuCoreDecimals = 4
+	podStatBy       = "cluster, profile, namespace, pod, workload, workload_type"
+	wlStatBy        = "cluster, profile, namespace, workload, workload_type"
 )
 
 // workloadDataLink returns a DataLink that navigates from the workload overview
@@ -317,7 +319,10 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 		{Condition: tablePanel.Condition{Kind: tablePanel.MiscConditionKind, Spec: &tablePanel.MiscConditionSpec{Value: tablePanel.NullValue}}, Text: "N/A"},
 	}
 	usageUnit := &dashboards.DecimalUnit
-	if !cpu {
+	valueDecimals := 2
+	if cpu {
+		valueDecimals = cpuCoreDecimals
+	} else {
 		usageUnit = &dashboards.BytesUnit
 	}
 	cols := []ColumnSettingsWithLink{
@@ -348,13 +353,13 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 			&commonSdk.Format{Unit: &dashboards.PercentDecimalUnit, DecimalPlaces: 2},
 			func(c *ColumnSettingsWithLink) { c.Sort = tablePanel.DescSort }),
 		nsTblCol("value #2", usageHeader, tablePanel.RightAlign,
-			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: 2}),
+			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: valueDecimals}),
 		nsTblCol("value #3", reqHeader, tablePanel.RightAlign,
-			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: 2}),
+			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: valueDecimals}),
 		nsTblCol("value #4", limHeader, tablePanel.RightAlign,
-			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: 2}),
+			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: valueDecimals}),
 		nsTblCol("value #5", recHeader, tablePanel.RightAlign,
-			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: 2}),
+			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: valueDecimals}),
 	)
 	options := []panel.Option{
 		panel.Description(description),
@@ -452,22 +457,22 @@ func podDetailRatioStat(datasource, title, description, usage, request, selector
 
 // PodDetailCPURecommendationStatPanel renders the pod-detail CPU recommendation stat.
 func PodDetailCPURecommendationStatPanel(datasource string) panelgroup.Option {
-	return podDetailStat(datasource, "CPU Recommendation", "Recommended CPU cores for the selected pod based on usage profile.", "acm_rs:pod:cpu_recommendation", podCPUDetail, &dashboards.DecimalUnit, 2, nsStatThreshold)
+	return podDetailStat(datasource, "CPU Recommendation", "Recommended CPU cores for the selected pod based on usage profile.", "acm_rs:pod:cpu_recommendation", podCPUDetail, &dashboards.DecimalUnit, cpuCoreDecimals, nsStatThreshold)
 }
 
 // PodDetailCPUUsageStatPanel renders the pod-detail CPU usage stat.
 func PodDetailCPUUsageStatPanel(datasource string) panelgroup.Option {
-	return podDetailStat(datasource, "CPU Usage", "Actual CPU cores consumed by the selected pod over the aggregation period.", "acm_rs:pod:cpu_usage", podCPUDetail, &dashboards.DecimalUnit, 2, detailGrayThreshold)
+	return podDetailStat(datasource, "CPU Usage", "Actual CPU cores consumed by the selected pod over the aggregation period.", "acm_rs:pod:cpu_usage", podCPUDetail, &dashboards.DecimalUnit, cpuCoreDecimals, detailGrayThreshold)
 }
 
 // PodDetailCPURequestStatPanel renders the pod-detail CPU request stat.
 func PodDetailCPURequestStatPanel(datasource string) panelgroup.Option {
-	return podDetailStat(datasource, "CPU Request", "CPU cores requested by the selected pod.", "acm_rs:pod:cpu_request", podCPUDetail, &dashboards.DecimalUnit, 2, detailGrayThreshold)
+	return podDetailStat(datasource, "CPU Request", "CPU cores requested by the selected pod.", "acm_rs:pod:cpu_request", podCPUDetail, &dashboards.DecimalUnit, cpuCoreDecimals, detailGrayThreshold)
 }
 
 // PodDetailCPULimitStatPanel renders the pod-detail CPU limit stat.
 func PodDetailCPULimitStatPanel(datasource string) panelgroup.Option {
-	return limitDetailStat(datasource, "CPU Limit", "CPU cores limit for the selected pod. Shows No limit when a request exists and no limit is set.", "acm_rs:pod:cpu_limit", "acm_rs:pod:cpu_request", podCPUDetail, podStatBy, &dashboards.DecimalUnit, 2, detailGrayThreshold)
+	return limitDetailStat(datasource, "CPU Limit", "CPU cores limit for the selected pod. Shows No limit when a request exists and no limit is set.", "acm_rs:pod:cpu_limit", "acm_rs:pod:cpu_request", podCPUDetail, podStatBy, &dashboards.DecimalUnit, cpuCoreDecimals, detailGrayThreshold)
 }
 
 // PodDetailCPUUtilizationStatPanel renders the pod-detail CPU utilization stat.
@@ -502,13 +507,13 @@ func PodDetailMemUtilizationStatPanel(datasource string) panelgroup.Option {
 
 // PodDetailCPUTimeSeriesPanel renders the pod-detail CPU usage/request/limit/recommendation chart.
 func PodDetailCPUTimeSeriesPanel(datasource string) panelgroup.Option {
-	return detailTimeSeries("CPU Over Time - Pod", "CPU usage, request, limit, and recommendation for the selected pod.", datasource, &dashboards.DecimalUnit,
+	return detailTimeSeries("CPU Over Time - Pod", "CPU usage, request, limit, and recommendation for the selected pod.", datasource, &dashboards.DecimalUnit, cpuCoreDecimals,
 		"acm_rs:pod:cpu_usage", "acm_rs:pod:cpu_request", "acm_rs:pod:cpu_limit", "acm_rs:pod:cpu_recommendation", podCPUDetail)
 }
 
 // PodDetailMemTimeSeriesPanel renders the pod-detail memory usage/request/limit/recommendation chart.
 func PodDetailMemTimeSeriesPanel(datasource string) panelgroup.Option {
-	return detailTimeSeries("Memory Over Time - Pod", "Memory usage, request, limit, and recommendation for the selected pod.", datasource, &dashboards.BytesUnit,
+	return detailTimeSeries("Memory Over Time - Pod", "Memory usage, request, limit, and recommendation for the selected pod.", datasource, &dashboards.BytesUnit, 2,
 		"acm_rs:pod:memory_usage", "acm_rs:pod:memory_request", "acm_rs:pod:memory_limit", "acm_rs:pod:memory_recommendation", podMemDetail)
 }
 
@@ -519,7 +524,7 @@ func WorkloadDetailCPURecommendationStatPanel(datasourceName string) panelgroup.
 		Description: "Recommended CPU cores for the selected workload based on usage profile.",
 		Query:       `max by (cluster, profile, namespace, workload, workload_type)(max_over_time(acm_rs:workload:cpu_recommendation{` + wlCPUDetail + `}[$days]))`,
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreDecimals,
 		FontSize:    40,
 		Thresholds:  nsStatThreshold,
 	})
@@ -532,7 +537,7 @@ func WorkloadDetailCPUUsageStatPanel(datasourceName string) panelgroup.Option {
 		Description: "Actual CPU cores consumed by the selected workload over the aggregation period.",
 		Query:       `max by (cluster, profile, namespace, workload, workload_type)(max_over_time(acm_rs:workload:cpu_usage{` + wlCPUDetail + `}[$days]))`,
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreDecimals,
 		FontSize:    40,
 		Thresholds:  detailGrayThreshold,
 	})
@@ -545,7 +550,7 @@ func WorkloadDetailCPURequestStatPanel(datasourceName string) panelgroup.Option 
 		Description: "CPU cores requested (allocated) for the selected workload.",
 		Query:       `max by (cluster, profile, namespace, workload, workload_type)(max_over_time(acm_rs:workload:cpu_request{` + wlCPUDetail + `}[$days]))`,
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreDecimals,
 		FontSize:    40,
 		Thresholds:  detailGrayThreshold,
 	})
@@ -553,7 +558,7 @@ func WorkloadDetailCPURequestStatPanel(datasourceName string) panelgroup.Option 
 
 // WorkloadDetailCPULimitStatPanel renders the workload-detail CPU limit stat.
 func WorkloadDetailCPULimitStatPanel(datasourceName string) panelgroup.Option {
-	return limitDetailStat(datasourceName, "CPU Limit", "CPU cores limit for the selected workload. Shows No limit when a request exists and no limit is set.", "acm_rs:workload:cpu_limit", "acm_rs:workload:cpu_request", wlCPUDetail, wlStatBy, &dashboards.DecimalUnit, 2, detailGrayThreshold)
+	return limitDetailStat(datasourceName, "CPU Limit", "CPU cores limit for the selected workload. Shows No limit when a request exists and no limit is set.", "acm_rs:workload:cpu_limit", "acm_rs:workload:cpu_request", wlCPUDetail, wlStatBy, &dashboards.DecimalUnit, cpuCoreDecimals, detailGrayThreshold)
 }
 
 // WorkloadDetailCPUUtilizationStatPanel renders the workload-detail CPU utilization stat.
@@ -571,12 +576,12 @@ func WorkloadDetailCPUUtilizationStatPanel(datasourceName string) panelgroup.Opt
 
 // detailTimeSeries builds a time-series panel for the workload or pod detail
 // dashboard, overlaying usage, request, limit, and recommendation lines.
-func detailTimeSeries(title, description, datasourceName string, unit *string, usage, request, limit, rec, selector string) panelgroup.Option {
+func detailTimeSeries(title, description, datasourceName string, unit *string, decimals int, usage, request, limit, rec, selector string) panelgroup.Option {
 	return panelgroup.AddPanel(title,
 		panel.Description(description),
 		timeSeriesPanel.Chart(
 			timeSeriesPanel.WithYAxis(timeSeriesPanel.YAxis{
-				Format: &commonSdk.Format{Unit: unit, DecimalPlaces: 2},
+				Format: &commonSdk.Format{Unit: unit, DecimalPlaces: decimals},
 			}),
 			timeSeriesPanel.WithLegend(timeSeriesPanel.Legend{
 				Position: timeSeriesPanel.BottomPosition,
@@ -601,7 +606,7 @@ func detailTimeSeries(title, description, datasourceName string, unit *string, u
 func WorkloadDetailCPUTimeSeriesPanel(datasourceName string) panelgroup.Option {
 	return detailTimeSeries("CPU Over Time - Workload",
 		"CPU usage, request, limit, and recommendation over time for the selected workload.",
-		datasourceName, &dashboards.DecimalUnit,
+		datasourceName, &dashboards.DecimalUnit, cpuCoreDecimals,
 		"acm_rs:workload:cpu_usage", "acm_rs:workload:cpu_request", "acm_rs:workload:cpu_limit", "acm_rs:workload:cpu_recommendation",
 		wlCPUDetail)
 }
@@ -667,7 +672,7 @@ func WorkloadDetailMemUtilizationStatPanel(datasourceName string) panelgroup.Opt
 func WorkloadDetailMemTimeSeriesPanel(datasourceName string) panelgroup.Option {
 	return detailTimeSeries("Memory Over Time - Workload",
 		"Memory usage, request, limit, and recommendation over time for the selected workload.",
-		datasourceName, &dashboards.BytesUnit,
+		datasourceName, &dashboards.BytesUnit, 2,
 		"acm_rs:workload:memory_usage", "acm_rs:workload:memory_request", "acm_rs:workload:memory_limit", "acm_rs:workload:memory_recommendation",
 		wlMemDetail)
 }
