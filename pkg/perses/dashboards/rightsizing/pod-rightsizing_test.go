@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// promQL returns the Prometheus expression stored on a query plugin spec.
+func promQL(t *testing.T, pluginSpec any) string {
+	t.Helper()
+	raw, err := json.Marshal(pluginSpec)
+	require.NoError(t, err)
+	var spec struct {
+		Query string `json:"query"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &spec))
+	return spec.Query
+}
+
 // TestBuildPodRightSizing verifies the pod overview dashboard queries and drill-down link.
 func TestBuildPodRightSizing(t *testing.T) {
 	db, err := BuildPodRightSizing(testProject, testDatasource, testClusterLbl)
@@ -27,24 +39,22 @@ func TestBuildPodRightSizing(t *testing.T) {
 	assert.NotContains(t, specStr, `"text":"N/A"`, "missing pod fields must stay blank")
 }
 
-// TestPodOverviewTablesKeepInventoryRowsWithoutResourceSamples checks pod tables keep inventory rows via acm_rs:pod:info.
-func TestPodOverviewTablesKeepInventoryRowsWithoutResourceSamples(t *testing.T) {
+// TestPodOverviewTablesOmitRowsWithNothingToActOn checks pod tables drop inventory-only and all-zero rows.
+func TestPodOverviewTablesOmitRowsWithNothingToActOn(t *testing.T) {
 	db, err := BuildPodRightSizing(testProject, testDatasource, testClusterLbl)
 	require.NoError(t, err)
 	require.Len(t, db.Dashboard.Spec.Panels, 2, "pod overview retains both resource tables")
 	for name, p := range db.Dashboard.Spec.Panels {
 		require.Equal(t, "Table", p.Spec.Plugin.Kind)
 		t.Run(name, func(t *testing.T) {
-			require.Len(t, p.Spec.Queries, 6)
-			raw, err := json.Marshal(p.Spec.Queries[5].Spec.Plugin.Spec)
+			require.Len(t, p.Spec.Queries, 5)
+			raw, err := json.Marshal(p.Spec)
 			require.NoError(t, err)
-			assert.Contains(t, string(raw), "acm_rs:pod:info")
-			assert.NotContains(t, string(raw), "$cpu_profile")
-			assert.NotContains(t, string(raw), "$memory_profile")
-			raw, err = json.Marshal(p.Spec.Plugin.Spec)
-			require.NoError(t, err)
-			assert.Contains(t, string(raw), `"name":"value #6","hide":true`)
-			assert.NotContains(t, string(raw), `"text":"N/A"`)
+			spec := string(raw)
+			assert.NotContains(t, spec, "acm_rs:pod:info")
+			assert.Contains(t, promQL(t, p.Spec.Queries[1].Spec.Plugin.Spec), "> 0")
+			assert.NotContains(t, spec, `"name":"value #6"`)
+			assert.NotContains(t, spec, `"text":"N/A"`)
 		})
 	}
 }
