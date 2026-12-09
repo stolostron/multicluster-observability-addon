@@ -107,3 +107,117 @@ func TestUnsetLimitStatsSayNoLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "+Inf", "an overview sum must not become unlimited because one workload has no limit")
 }
+
+// TestCPUCoreDisplayKeepsSmallValues checks CPU cores keep four decimal places.
+func TestCPUCoreDisplayKeepsSmallValues(t *testing.T) {
+	type built = func(string, string, string) (sdkdashboard.Builder, error)
+	for _, tc := range []struct {
+		name   string
+		build  built
+		panel  string
+		places int
+	}{
+		{"workload cpu table", BuildWorkloadRightSizing, "Workload CPU Table", 4},
+		{"workload memory table", BuildWorkloadRightSizing, "Workload Memory Table", 2},
+		{"pod cpu table", BuildPodRightSizing, "Pod CPU Table", 4},
+		{"pod memory table", BuildPodRightSizing, "Pod Memory Table", 2},
+		{"detail pod cpu table", BuildWorkloadDetail, "Pod CPU Table", 4},
+		{"detail pod memory table", BuildWorkloadDetail, "Pod Memory Table", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := tc.build(testProject, testDatasource, testClusterLbl)
+			require.NoError(t, err)
+			p := panelByName(t, db.Dashboard.Spec, tc.panel)
+			raw, err := json.Marshal(p.Spec.Plugin.Spec)
+			require.NoError(t, err)
+			var spec struct {
+				ColumnSettings []struct {
+					Name   string `json:"name"`
+					Format *struct {
+						Unit          string `json:"unit"`
+						DecimalPlaces int    `json:"decimalPlaces"`
+					} `json:"format"`
+				} `json:"columnSettings"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &spec))
+			for _, col := range spec.ColumnSettings {
+				if col.Format == nil {
+					continue
+				}
+				if col.Name == "value #1" {
+					assert.Equal(t, 2, col.Format.DecimalPlaces, "utilization stays a percent")
+					assert.Equal(t, "percent-decimal", col.Format.Unit)
+					continue
+				}
+				assert.Equal(t, tc.places, col.Format.DecimalPlaces, col.Name)
+			}
+		})
+	}
+
+	overview, err := BuildWorkloadRightSizing(testProject, testDatasource, testClusterLbl)
+	require.NoError(t, err)
+	for _, name := range []string{"CPU Recommendation", "CPU Usage", "CPU Request", "CPU Limit"} {
+		assert.Equal(t, 2, statDecimalPlaces(t, overview.Dashboard.Spec, name), name)
+	}
+
+	for _, tc := range []struct {
+		build  built
+		stat   string
+		places int
+	}{
+		{BuildWorkloadDetail, "CPU Recommendation", 4},
+		{BuildWorkloadDetail, "CPU Usage", 4},
+		{BuildWorkloadDetail, "CPU Request", 4},
+		{BuildWorkloadDetail, "CPU Limit", 4},
+		{BuildPodDetail, "CPU Recommendation", 4},
+		{BuildPodDetail, "CPU Usage", 4},
+		{BuildPodDetail, "CPU Request", 4},
+		{BuildPodDetail, "CPU Limit", 4},
+	} {
+		db, err := tc.build(testProject, testDatasource, testClusterLbl)
+		require.NoError(t, err)
+		assert.Equal(t, tc.places, statDecimalPlaces(t, db.Dashboard.Spec, tc.stat), tc.stat)
+	}
+
+	for _, tc := range []struct {
+		build  built
+		panel  string
+		places int
+	}{
+		{BuildWorkloadDetail, "CPU Over Time - Workload", 4},
+		{BuildWorkloadDetail, "Memory Over Time - Workload", 2},
+		{BuildPodDetail, "CPU Over Time - Pod", 4},
+		{BuildPodDetail, "Memory Over Time - Pod", 2},
+	} {
+		db, err := tc.build(testProject, testDatasource, testClusterLbl)
+		require.NoError(t, err)
+		p := panelByName(t, db.Dashboard.Spec, tc.panel)
+		raw, err := json.Marshal(p.Spec.Plugin.Spec)
+		require.NoError(t, err)
+		var spec struct {
+			YAxis struct {
+				Format struct {
+					DecimalPlaces int `json:"decimalPlaces"`
+				} `json:"format"`
+			} `json:"yAxis"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &spec))
+		assert.Equal(t, tc.places, spec.YAxis.Format.DecimalPlaces, tc.panel)
+	}
+}
+
+// statDecimalPlaces returns the StatChart decimalPlaces for a panel.
+func statDecimalPlaces(t *testing.T, spec dashboard.Spec, name string) int {
+	t.Helper()
+	p := panelByName(t, spec, name)
+	require.Equal(t, "StatChart", p.Spec.Plugin.Kind)
+	raw, err := json.Marshal(p.Spec.Plugin.Spec)
+	require.NoError(t, err)
+	var plugin struct {
+		Format struct {
+			DecimalPlaces int `json:"decimalPlaces"`
+		} `json:"format"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &plugin))
+	return plugin.Format.DecimalPlaces
+}

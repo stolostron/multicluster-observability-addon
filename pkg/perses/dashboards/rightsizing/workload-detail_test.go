@@ -50,6 +50,7 @@ func TestBuildWorkloadDetail(t *testing.T) {
 		assert.Contains(t, specStr, "workload=~")
 		assert.Contains(t, specStr, "+Inf", "an unset limit must still return a sample")
 		assert.Contains(t, specStr, "No limit")
+		assert.Contains(t, specStr, `"decimalPlaces":4`)
 	})
 }
 
