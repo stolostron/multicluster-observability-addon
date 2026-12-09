@@ -24,6 +24,8 @@ const (
 	// Detail selectors use =~ so a single selected value still matches.
 	wlCPUDetail = `cluster="$cluster", profile="$cpu_profile", namespace=~"$namespace", workload=~"$workload", workload_type=~"$workload_type"`
 	wlMemDetail = `cluster="$cluster", profile="$memory_profile", namespace=~"$namespace", workload=~"$workload", workload_type=~"$workload_type"`
+	podStatBy   = "cluster, profile, namespace, pod, workload, workload_type"
+	wlStatBy    = "cluster, profile, namespace, workload, workload_type"
 )
 
 // workloadDataLink returns a DataLink that navigates from the workload overview
@@ -93,6 +95,30 @@ func wlShown(metric, usage, request, rec, selector, by string) string {
 // wlShownIf keeps a joined column, such as limit or utilization, on actionable rows only.
 func wlShownIf(value, usage, request, rec, selector, by string) string {
 	return fmt.Sprintf(`(%s) and on (%s) (%s)`, value, by, wlSignal(usage, request, rec, selector, by))
+}
+
+// unsetLimitQuery returns the limit, or +Inf when a request exists and no limit is set.
+// +Inf is mapped to "No limit" so an empty stat does not read as a failed query.
+func unsetLimitQuery(limitMetric, requestMetric, selector, by string) string {
+	limit := fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}[$days]))`, by, limitMetric, selector)
+	request := fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}[$days]))`, by, requestMetric, selector)
+	return fmt.Sprintf(`(%s) or (%s * +Inf)`, limit, request)
+}
+
+// noLimitMappings rewrites +Inf on a limit stat to the text "No limit".
+func noLimitMappings() []any {
+	return []any{
+		map[string]any{
+			"kind": "Value",
+			"spec": map[string]any{
+				"value": "Infinity",
+				"result": map[string]any{
+					"value": "No limit",
+					"color": "#8a8a8a",
+				},
+			},
+		},
+	}
 }
 
 // WorkloadCPURecommendationPanel renders the overview CPU recommendation stat.
@@ -401,6 +427,19 @@ func podDetailStat(datasource, title, description, metric, selector string, unit
 	})
 }
 
+// limitDetailStat renders a limit stat. An unset limit with a request shows "No limit".
+func limitDetailStat(datasource, title, description, limitMetric, requestMetric, selector, by string, unit *string, decimals int, thresholds *commonSdk.Thresholds) panelgroup.Option {
+	return BuildStatPanel(datasource, StatPanelConfig{
+		Title: title, Description: description,
+		Query:      unsetLimitQuery(limitMetric, requestMetric, selector, by),
+		Unit:       unit,
+		Decimals:   decimals,
+		FontSize:   40,
+		Thresholds: thresholds,
+		Mappings:   noLimitMappings(),
+	})
+}
+
 // podDetailRatioStat builds a stat panel showing the utilization ratio
 // (usage / request) for the pod detail dashboard.
 func podDetailRatioStat(datasource, title, description, usage, request, selector string, unit *string, thresholds *commonSdk.Thresholds) panelgroup.Option {
@@ -428,7 +467,7 @@ func PodDetailCPURequestStatPanel(datasource string) panelgroup.Option {
 
 // PodDetailCPULimitStatPanel renders the pod-detail CPU limit stat.
 func PodDetailCPULimitStatPanel(datasource string) panelgroup.Option {
-	return podDetailStat(datasource, "CPU Limit", "CPU cores limit for the selected pod.", "acm_rs:pod:cpu_limit", podCPUDetail, &dashboards.DecimalUnit, 2, detailGrayThreshold)
+	return limitDetailStat(datasource, "CPU Limit", "CPU cores limit for the selected pod. Shows No limit when a request exists and no limit is set.", "acm_rs:pod:cpu_limit", "acm_rs:pod:cpu_request", podCPUDetail, podStatBy, &dashboards.DecimalUnit, 2, detailGrayThreshold)
 }
 
 // PodDetailCPUUtilizationStatPanel renders the pod-detail CPU utilization stat.
@@ -453,7 +492,7 @@ func PodDetailMemRequestStatPanel(datasource string) panelgroup.Option {
 
 // PodDetailMemLimitStatPanel renders the pod-detail memory limit stat.
 func PodDetailMemLimitStatPanel(datasource string) panelgroup.Option {
-	return podDetailStat(datasource, "Memory Limit", "Memory limit for the selected pod.", "acm_rs:pod:memory_limit", podMemDetail, &dashboards.BytesUnit, 1, detailGrayThreshold)
+	return limitDetailStat(datasource, "Memory Limit", "Memory limit for the selected pod. Shows No limit when a request exists and no limit is set.", "acm_rs:pod:memory_limit", "acm_rs:pod:memory_request", podMemDetail, podStatBy, &dashboards.BytesUnit, 1, detailGrayThreshold)
 }
 
 // PodDetailMemUtilizationStatPanel renders the pod-detail memory utilization stat.
@@ -514,15 +553,7 @@ func WorkloadDetailCPURequestStatPanel(datasourceName string) panelgroup.Option 
 
 // WorkloadDetailCPULimitStatPanel renders the workload-detail CPU limit stat.
 func WorkloadDetailCPULimitStatPanel(datasourceName string) panelgroup.Option {
-	return BuildStatPanel(datasourceName, StatPanelConfig{
-		Title:       "CPU Limit",
-		Description: "CPU cores limit for the selected workload.",
-		Query:       `max by (cluster, profile, namespace, workload, workload_type)(max_over_time(acm_rs:workload:cpu_limit{` + wlCPUDetail + `}[$days]))`,
-		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
-		FontSize:    40,
-		Thresholds:  detailGrayThreshold,
-	})
+	return limitDetailStat(datasourceName, "CPU Limit", "CPU cores limit for the selected workload. Shows No limit when a request exists and no limit is set.", "acm_rs:workload:cpu_limit", "acm_rs:workload:cpu_request", wlCPUDetail, wlStatBy, &dashboards.DecimalUnit, 2, detailGrayThreshold)
 }
 
 // WorkloadDetailCPUUtilizationStatPanel renders the workload-detail CPU utilization stat.
@@ -616,15 +647,7 @@ func WorkloadDetailMemRequestStatPanel(datasourceName string) panelgroup.Option 
 
 // WorkloadDetailMemLimitStatPanel renders the workload-detail memory limit stat.
 func WorkloadDetailMemLimitStatPanel(datasourceName string) panelgroup.Option {
-	return BuildStatPanel(datasourceName, StatPanelConfig{
-		Title:       "Memory Limit",
-		Description: "Memory limit for the selected workload.",
-		Query:       `max by (cluster, profile, namespace, workload, workload_type)(max_over_time(acm_rs:workload:memory_limit{` + wlMemDetail + `}[$days]))`,
-		Unit:        &dashboards.BytesUnit,
-		Decimals:    1,
-		FontSize:    40,
-		Thresholds:  detailGrayThreshold,
-	})
+	return limitDetailStat(datasourceName, "Memory Limit", "Memory limit for the selected workload. Shows No limit when a request exists and no limit is set.", "acm_rs:workload:memory_limit", "acm_rs:workload:memory_request", wlMemDetail, wlStatBy, &dashboards.BytesUnit, 1, detailGrayThreshold)
 }
 
 // WorkloadDetailMemUtilizationStatPanel renders the workload-detail memory utilization stat.

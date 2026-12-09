@@ -48,6 +48,8 @@ func TestBuildWorkloadDetail(t *testing.T) {
 		assert.Contains(t, specStr, "start=$__range", "back link must pass the current time range")
 		assert.Contains(t, specStr, "namespace=~")
 		assert.Contains(t, specStr, "workload=~")
+		assert.Contains(t, specStr, "+Inf", "an unset limit must still return a sample")
+		assert.Contains(t, specStr, "No limit")
 	})
 }
 
