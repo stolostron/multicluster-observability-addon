@@ -5,6 +5,8 @@
 package rightsizing
 
 import (
+	"encoding/json"
+
 	"github.com/perses/community-mixins/pkg/dashboards"
 	commonSdk "github.com/perses/perses/go-sdk/common"
 	"github.com/perses/perses/go-sdk/panel"
@@ -14,7 +16,7 @@ import (
 	tablePanel "github.com/perses/plugins/table/sdk/go"
 )
 
-// StatPanelConfig defines configuration for building a stat panel
+// StatPanelConfig defines configuration for building a stat panel.
 type StatPanelConfig struct {
 	Title       string
 	Description string
@@ -23,6 +25,8 @@ type StatPanelConfig struct {
 	Decimals    int
 	FontSize    int
 	Thresholds  *commonSdk.Thresholds
+	// Mappings rewrites special stat values, such as an unset limit, into text.
+	Mappings []any
 }
 
 // BuildStatPanel creates a stat panel with the given configuration.
@@ -39,13 +43,34 @@ func BuildStatPanel(datasourceName string, cfg StatPanelConfig) panelgroup.Optio
 	if cfg.Thresholds != nil {
 		opts = append(opts, statPanel.Thresholds(*cfg.Thresholds))
 	}
-	return panelgroup.AddPanel(cfg.Title,
+	panelOpts := []panel.Option{
 		panel.Description(cfg.Description),
 		statPanel.Chart(opts...),
-		panel.AddQuery(
-			query.PromQL(cfg.Query, dashboards.AddQueryDataSource(datasourceName)),
-		),
-	)
+	}
+	if len(cfg.Mappings) > 0 {
+		panelOpts = append(panelOpts, withStatMappings(cfg.Mappings))
+	}
+	panelOpts = append(panelOpts, panel.AddQuery(
+		query.PromQL(cfg.Query, dashboards.AddQueryDataSource(datasourceName)),
+	))
+	return panelgroup.AddPanel(cfg.Title, panelOpts...)
+}
+
+// withStatMappings adds StatChart value mappings after the chart spec is built.
+func withStatMappings(mappings []any) panel.Option {
+	return func(builder *panel.Builder) error {
+		raw, err := json.Marshal(builder.Spec.Plugin.Spec)
+		if err != nil {
+			return err
+		}
+		var spec map[string]any
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return err
+		}
+		spec["mappings"] = mappings
+		builder.Spec.Plugin.Spec = spec
+		return nil
+	}
 }
 
 // DataLink adds a clickable hyperlink to a table column for drill-down navigation.

@@ -82,5 +82,7 @@ func TestBuildPodDetail(t *testing.T) {
 	assert.Contains(t, specStr, "acm_rs:pod:memory_recommendation")
 	assert.Contains(t, specStr, "CPU Over Time - Pod")
 	assert.Contains(t, specStr, "Memory Over Time - Pod")
+	assert.Contains(t, specStr, "+Inf", "an unset pod limit must still return a sample")
+	assert.Contains(t, specStr, "No limit")
 	assert.NotContains(t, specStr, "acm_rs:workload:cpu_usage")
 }
