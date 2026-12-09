@@ -6,7 +6,6 @@ package rightsizing
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/perses/community-mixins/pkg/dashboards"
 	commonSdk "github.com/perses/perses/go-sdk/common"
@@ -76,6 +75,24 @@ func wlStatUtil(usageMetric, requestMetric, selector string) string {
 // wlTableUtil computes a utilization ratio (usage / request) for a table cell.
 func wlTableUtil(usageMetric, requestMetric, selector, by string) string {
 	return wlTable(usageMetric, selector, by) + " / " + wlTable(requestMetric, selector, by)
+}
+
+// wlSignal matches an identity whose usage, request, or recommendation is above zero.
+func wlSignal(usage, request, rec, selector, by string) string {
+	return fmt.Sprintf(`((%s) > 0) or ((%s) > 0) or ((%s) > 0)`,
+		wlTable(usage, selector, by), wlTable(request, selector, by), wlTable(rec, selector, by))
+}
+
+// wlShown returns a table value only when that identity has something to act on.
+// A zero sample is kept when another of usage, request, or recommendation is above zero.
+func wlShown(metric, usage, request, rec, selector, by string) string {
+	base := wlTable(metric, selector, by)
+	return fmt.Sprintf(`((%s) > 0) or ((%s) and on (%s) (%s))`, base, base, by, wlSignal(usage, request, rec, selector, by))
+}
+
+// wlShownIf keeps a joined column, such as limit or utilization, on actionable rows only.
+func wlShownIf(value, usage, request, rec, selector, by string) string {
+	return fmt.Sprintf(`(%s) and on (%s) (%s)`, value, by, wlSignal(usage, request, rec, selector, by))
 }
 
 // WorkloadCPURecommendationPanel renders the overview CPU recommendation stat.
@@ -284,8 +301,7 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 		nsTblCol("workload_type", "Type", tablePanel.LeftAlign, nil),
 	}
 	if includePod {
-		// Leave absent identity/resource fields blank for pods. Without a text
-		// override, the table renders missing values as empty cells.
+		// Leave an unset limit blank. A missing value is not a zero request.
 		cellSettings = nil
 		by = "namespace, pod, workload, workload_type"
 		joinCols = []string{"namespace", "pod", "workload", "workload_type"}
@@ -314,9 +330,6 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 		nsTblCol("value #5", recHeader, tablePanel.RightAlign,
 			&commonSdk.Format{Unit: usageUnit, DecimalPlaces: 2}),
 	)
-	if includePod {
-		cols = append(cols, ColumnSettingsWithLink{Name: "value #6", Hide: true})
-	}
 	options := []panel.Option{
 		panel.Description(description),
 		TableWithLinks(TablePluginSpec{
@@ -328,17 +341,11 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 			},
 			EnableFiltering: true,
 		}),
-		panel.AddQuery(query.PromQL(wlTableUtil(usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlTable(usage, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlTable(request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlTable(limit, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlTable(rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-	}
-	if includePod {
-		// Inventory has no profile: keep rows even when CPU/memory measurements
-		// or resource requests/limits are unavailable (for example, pending pods).
-		inventorySelector := strings.NewReplacer(`profile="$cpu_profile", `, "", `profile="$memory_profile", `, "").Replace(selector)
-		options = append(options, panel.AddQuery(query.PromQL(wlTable("acm_rs:pod:info", inventorySelector, by), dashboards.AddQueryDataSource(datasourceName))))
+		panel.AddQuery(query.PromQL(wlShownIf(wlTableUtil(usage, request, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShown(usage, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShown(request, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(limit, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShown(rec, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
 	}
 	return panelgroup.AddPanel(title, options...)
 }
@@ -346,7 +353,7 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 // WorkloadCPUTablePanel renders the workload overview CPU right-sizing table.
 func WorkloadCPUTablePanel(datasourceName string, project string) panelgroup.Option {
 	return resourceTable("Workload CPU Table",
-		"CPU utilization, usage, request, limit, and recommendation per workload.\nClick Workload or Namespace to see detailed view.",
+		"CPU utilization, usage, request, limit, and recommendation per workload.\nA row is listed when usage, request, or recommendation is above zero.\nClick Workload or Namespace to see detailed view.",
 		datasourceName, cpuSelector,
 		"acm_rs:workload:cpu_usage", "acm_rs:workload:cpu_request", "acm_rs:workload:cpu_limit", "acm_rs:workload:cpu_recommendation",
 		true, project, false)
@@ -355,7 +362,7 @@ func WorkloadCPUTablePanel(datasourceName string, project string) panelgroup.Opt
 // WorkloadMemTablePanel renders the workload overview memory right-sizing table.
 func WorkloadMemTablePanel(datasourceName string, project string) panelgroup.Option {
 	return resourceTable("Workload Memory Table",
-		"Memory utilization, usage, request, limit, and recommendation per workload.\nClick Workload or Namespace to see detailed view.",
+		"Memory utilization, usage, request, limit, and recommendation per workload.\nA row is listed when usage, request, or recommendation is above zero.\nClick Workload or Namespace to see detailed view.",
 		datasourceName, memSelector,
 		"acm_rs:workload:memory_usage", "acm_rs:workload:memory_request", "acm_rs:workload:memory_limit", "acm_rs:workload:memory_recommendation",
 		false, project, false)
@@ -364,7 +371,7 @@ func WorkloadMemTablePanel(datasourceName string, project string) panelgroup.Opt
 // PodCPUTablePanel renders the pod overview CPU right-sizing table.
 func PodCPUTablePanel(datasourceName string, project string) panelgroup.Option {
 	return resourceTable("Pod CPU Table",
-		"CPU utilization, usage, request, limit, and recommendation per pod.",
+		"CPU utilization, usage, request, limit, and recommendation per pod.\nA row is listed when usage, request, or recommendation is above zero.",
 		datasourceName, cpuSelector,
 		"acm_rs:pod:cpu_usage", "acm_rs:pod:cpu_request", "acm_rs:pod:cpu_limit", "acm_rs:pod:cpu_recommendation",
 		true, project, true)
@@ -373,7 +380,7 @@ func PodCPUTablePanel(datasourceName string, project string) panelgroup.Option {
 // PodMemTablePanel renders the pod overview memory right-sizing table.
 func PodMemTablePanel(datasourceName string, project string) panelgroup.Option {
 	return resourceTable("Pod Memory Table",
-		"Memory utilization, usage, request, limit, and recommendation per pod.",
+		"Memory utilization, usage, request, limit, and recommendation per pod.\nA row is listed when usage, request, or recommendation is above zero.",
 		datasourceName, memSelector,
 		"acm_rs:pod:memory_usage", "acm_rs:pod:memory_request", "acm_rs:pod:memory_limit", "acm_rs:pod:memory_recommendation",
 		false, project, true)
