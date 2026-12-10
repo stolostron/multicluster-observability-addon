@@ -101,10 +101,12 @@ func wlShownIf(value, usage, request, rec, selector, by string) string {
 
 // unsetLimitQuery returns the limit, or +Inf when a request exists and no limit is set.
 // +Inf is mapped to "No limit" so an empty stat does not read as a failed query.
+// A recorded request of zero is still a sample, and 0 * +Inf is NaN, so a present
+// request is lifted above zero before the multiplication. An absent request stays absent.
 func unsetLimitQuery(limitMetric, requestMetric, selector, by string) string {
 	limit := fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}[$days]))`, by, limitMetric, selector)
 	request := fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}[$days]))`, by, requestMetric, selector)
-	return fmt.Sprintf(`(%s) or (%s * +Inf)`, limit, request)
+	return fmt.Sprintf(`(%s) or (clamp_min(%s, 1) * +Inf)`, limit, request)
 }
 
 // noLimitMappings rewrites +Inf on a limit stat to the text "No limit".
