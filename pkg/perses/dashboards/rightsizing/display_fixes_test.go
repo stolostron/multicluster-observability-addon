@@ -64,6 +64,7 @@ func TestResourceTablesOmitRowsWithNothingToActOn(t *testing.T) {
 }
 
 // TestUnsetLimitStatsSayNoLimit checks a missing limit with a request renders as text.
+// clamp_min keeps a recorded request of zero from becoming NaN before * +Inf.
 func TestUnsetLimitStatsSayNoLimit(t *testing.T) {
 	for _, build := range []func(string, string, string) (sdkdashboard.Builder, error){
 		BuildWorkloadDetail, BuildPodDetail,
@@ -76,6 +77,7 @@ func TestUnsetLimitStatsSayNoLimit(t *testing.T) {
 				p := panelByName(t, db.Dashboard.Spec, name)
 				require.Equal(t, "StatChart", p.Spec.Plugin.Kind)
 				expr := promQL(t, p.Spec.Queries[0].Spec.Plugin.Spec)
+				assert.Contains(t, expr, "clamp_min(")
 				assert.Contains(t, expr, "* +Inf")
 				raw, err := json.Marshal(p.Spec.Plugin.Spec)
 				require.NoError(t, err)
