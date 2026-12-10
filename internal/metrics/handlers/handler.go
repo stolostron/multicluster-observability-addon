@@ -246,57 +246,12 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 
 	if isOpenShiftVendor {
 		ret.COOInstalled = o.isCOOInstalled(managedCluster)
-		if !ret.COOInstalled {
-			// If we deploy our own operator, create an annotation to restart it once the CRDs are established.
-			promAgentCRD := workv1.ResourceIdentifier{
-				Group:    apiextensionsv1.GroupName,
-				Resource: crdResourceName,
-				Name:     fmt.Sprintf("%s.%s", cooprometheusv1alpha1.PrometheusAgentName, cooprometheusv1alpha1.SchemeGroupVersion.Group),
-			}
-			scrapeConfigCRD := workv1.ResourceIdentifier{
-				Group:    apiextensionsv1.GroupName,
-				Resource: crdResourceName,
-				Name:     fmt.Sprintf("%s.%s", cooprometheusv1alpha1.ScrapeConfigName, cooprometheusv1alpha1.SchemeGroupVersion.Group),
-			}
+	}
 
-			feedback, feedbackErr := common.GetFeedbackValuesForResources(ctx, o.Client, managedCluster.Name, addoncfg.Name, promAgentCRD, scrapeConfigCRD)
-			if feedbackErr != nil {
-				return ret, fmt.Errorf("failed to get feedback for CRDs: %w", feedbackErr)
-			}
-
-			type CrdTimestamps struct {
-				PrometheusAgent string `json:"prometheusAgent,omitempty"`
-				ScrapeConfig    string `json:"scrapeConfig,omitempty"`
-			}
-			timestamps := CrdTimestamps{}
-
-			// Process PrometheusAgent CRD
-			promAgentValues := feedback[promAgentCRD]
-			isEstablishedValues := common.FilterFeedbackValuesByName(promAgentValues, addoncfg.IsEstablishedFeedbackName)
-			if len(isEstablishedValues) > 0 && isEstablishedValues[0].Value.String != nil && strings.ToLower(*isEstablishedValues[0].Value.String) == "true" {
-				lastTransitionTimeValues := common.FilterFeedbackValuesByName(promAgentValues, addoncfg.LastTransitionTimeFeedbackName)
-				if len(lastTransitionTimeValues) > 0 && lastTransitionTimeValues[0].Value.String != nil {
-					timestamps.PrometheusAgent = *lastTransitionTimeValues[0].Value.String
-				}
-			}
-
-			// Process ScrapeConfig CRD
-			scrapeConfigValues := feedback[scrapeConfigCRD]
-			isEstablishedValues = common.FilterFeedbackValuesByName(scrapeConfigValues, addoncfg.IsEstablishedFeedbackName)
-			if len(isEstablishedValues) > 0 && isEstablishedValues[0].Value.String != nil && strings.ToLower(*isEstablishedValues[0].Value.String) == "true" {
-				lastTransitionTimeValues := common.FilterFeedbackValuesByName(scrapeConfigValues, addoncfg.LastTransitionTimeFeedbackName)
-				if len(lastTransitionTimeValues) > 0 && lastTransitionTimeValues[0].Value.String != nil {
-					timestamps.ScrapeConfig = *lastTransitionTimeValues[0].Value.String
-				}
-			}
-
-			if timestamps.PrometheusAgent != "" && timestamps.ScrapeConfig != "" {
-				jsonBytes, marshalErr := json.Marshal(timestamps)
-				if marshalErr != nil {
-					return ret, fmt.Errorf("failed to marshal CRD timestamps: %w", marshalErr)
-				}
-				ret.CRDEstablishedAnnotation = string(jsonBytes)
-			}
+	if !ret.COOInstalled && (ret.IsPlatformEnabled() || ret.IsUserWorkloadsEnabled()) {
+		// If we deploy our own operator, create an annotation to restart it once the CRDs are established.
+		if ret.CRDEstablishedAnnotation, err = o.buildCRDEstablishedAnnotation(ctx, managedCluster.Name); err != nil {
+			return ret, err
 		}
 	}
 
@@ -1067,4 +1022,59 @@ func (o *OptionsBuilder) getObjectStorageConfig(ctx context.Context) (*corev1.Se
 		return nil, fmt.Errorf("failed to get object storage secret %s/%s: %w", config.HubInstallNamespace, config.ObjectStorageSecretName, err)
 	}
 	return secret, nil
+}
+
+// buildCRDEstablishedAnnotation queries ManifestWork feedback to determine whether the custom
+// Prometheus Operator CRDs (PrometheusAgent and ScrapeConfig) are established on the managed cluster.
+// When both CRDs are established, it returns a JSON string containing their transition timestamps.
+// This is injected into the Prometheus Operator Deployment pod template annotations so that Kubernetes
+// performs a rollout restart once CRDs are ready, ensuring Prometheus Operator discovers the CRD schemas
+// and initializes its controllers without manual intervention.
+func (o *OptionsBuilder) buildCRDEstablishedAnnotation(ctx context.Context, clusterName string) (string, error) {
+	promAgentCRD := workv1.ResourceIdentifier{
+		Group:    apiextensionsv1.GroupName,
+		Resource: crdResourceName,
+		Name:     fmt.Sprintf("%s.%s", cooprometheusv1alpha1.PrometheusAgentName, cooprometheusv1alpha1.SchemeGroupVersion.Group),
+	}
+	scrapeConfigCRD := workv1.ResourceIdentifier{
+		Group:    apiextensionsv1.GroupName,
+		Resource: crdResourceName,
+		Name:     fmt.Sprintf("%s.%s", cooprometheusv1alpha1.ScrapeConfigName, cooprometheusv1alpha1.SchemeGroupVersion.Group),
+	}
+
+	feedback, err := common.GetFeedbackValuesForResources(ctx, o.Client, clusterName, addoncfg.Name, promAgentCRD, scrapeConfigCRD)
+	if err != nil {
+		return "", fmt.Errorf("failed to get feedback for CRDs: %w", err)
+	}
+
+	type crdTimestamps struct {
+		PrometheusAgent string `json:"prometheusAgent,omitempty"`
+		ScrapeConfig    string `json:"scrapeConfig,omitempty"`
+	}
+	timestamps := crdTimestamps{
+		PrometheusAgent: extractCRDEstablishedTime(feedback[promAgentCRD]),
+		ScrapeConfig:    extractCRDEstablishedTime(feedback[scrapeConfigCRD]),
+	}
+
+	if timestamps.PrometheusAgent != "" && timestamps.ScrapeConfig != "" {
+		jsonBytes, err := json.Marshal(timestamps)
+		if err != nil {
+			return "", fmt.Errorf("failed to marshal CRD timestamps: %w", err)
+		}
+		return string(jsonBytes), nil
+	}
+
+	return "", nil
+}
+
+// extractCRDEstablishedTime returns the lastTransitionTime if the CRD status feedback indicates it is established.
+func extractCRDEstablishedTime(feedbackValues []workv1.FeedbackValue) string {
+	isEstablishedValues := common.FilterFeedbackValuesByName(feedbackValues, addoncfg.IsEstablishedFeedbackName)
+	if len(isEstablishedValues) > 0 && isEstablishedValues[0].Value.String != nil && strings.ToLower(*isEstablishedValues[0].Value.String) == "true" {
+		lastTransitionTimeValues := common.FilterFeedbackValuesByName(feedbackValues, addoncfg.LastTransitionTimeFeedbackName)
+		if len(lastTransitionTimeValues) > 0 && lastTransitionTimeValues[0].Value.String != nil {
+			return *lastTransitionTimeValues[0].Value.String
+		}
+	}
+	return ""
 }
