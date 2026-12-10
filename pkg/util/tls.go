@@ -164,6 +164,25 @@ func setArg(args []string, argName string, argValue string) []string {
 	return args
 }
 
+// FetchTLSAdherencePolicy fetches the TLS adherence policy from the APIServer resource.
+// It returns TLSAdherencePolicyNoOpinion if the policy cannot be retrieved.
+func FetchTLSAdherencePolicy(ctx context.Context) (ocinfrav1.TLSAdherencePolicy, error) {
+	c, err := tlsClientFunc()
+	if err != nil {
+		return ocinfrav1.TLSAdherencePolicyNoOpinion, err
+	}
+	return tlsutil.FetchAPIServerTLSAdherencePolicy(ctx, c)
+}
+
+// ShouldRestartOnTLSProfileChange returns true if the operator should restart
+// when the TLS profile changes, based on the current adherence policy.
+// When the policy does not require honoring the cluster TLS profile
+// (e.g. NoOpinion or LegacyAdheringComponentsOnly), the operator should
+// skip the restart to avoid CrashLoopBackOff with restrictive profiles.
+func ShouldRestartOnTLSProfileChange(adherencePolicy ocinfrav1.TLSAdherencePolicy) bool {
+	return libgocrypto.ShouldHonorClusterTLSProfile(adherencePolicy)
+}
+
 func getOrCreateOCPConfigCRClient() (client.Client, error) {
 	if ocpConfigClient != nil {
 		return ocpConfigClient, nil
