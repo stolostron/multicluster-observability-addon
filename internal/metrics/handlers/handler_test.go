@@ -420,6 +420,85 @@ func TestBuildOptions(t *testing.T) {
 				assert.Empty(t, opts.CRDEstablishedAnnotation)
 			},
 		},
+		"platform collection is enabled, non-OpenShift cluster, CRDs established": {
+			resources: func() []client.Object {
+				ret := createResources()
+				ret = append(ret, newManifestWork(spokeName))
+				for i, obj := range ret {
+					if mc, ok := obj.(*clusterv1.ManagedCluster); ok {
+						mc.Labels[clusterinfov1beta1.LabelKubeVendor] = "Other"
+						delete(mc.Labels, clusterinfov1beta1.OCPVersionMajor)
+						ret[i] = mc
+						break
+					}
+				}
+				return ret
+			},
+			addon:           platformManagedClusterAddOn,
+			platformEnabled: true,
+			expects: func(t *testing.T, opts Options, err error) {
+				require.NoError(t, err)
+				assert.False(t, opts.IsOpenShiftVendor)
+				assert.False(t, opts.COOInstalled)
+				assert.JSONEq(t, `{"prometheusAgent":"12:00","scrapeConfig":"12:00"}`, opts.CRDEstablishedAnnotation)
+			},
+		},
+		"platform collection is enabled, non-OpenShift cluster, CRDs partially established": {
+			resources: func() []client.Object {
+				ret := createResources()
+				mw := newManifestWork(spokeName)
+				// Set ScrapeConfig CRD to not established (False)
+				for i, m := range mw.Status.ResourceStatus.Manifests {
+					if strings.Contains(m.ResourceMeta.Name, cooprometheusv1alpha1.ScrapeConfigName) {
+						for j, v := range m.StatusFeedbacks.Values {
+							if v.Name == addoncfg.IsEstablishedFeedbackName {
+								mw.Status.ResourceStatus.Manifests[i].StatusFeedbacks.Values[j].Value.String = ptr.To("False")
+							}
+						}
+					}
+				}
+				ret = append(ret, mw)
+				for i, obj := range ret {
+					if mc, ok := obj.(*clusterv1.ManagedCluster); ok {
+						mc.Labels[clusterinfov1beta1.LabelKubeVendor] = "Other"
+						delete(mc.Labels, clusterinfov1beta1.OCPVersionMajor)
+						ret[i] = mc
+						break
+					}
+				}
+				return ret
+			},
+			addon:           platformManagedClusterAddOn,
+			platformEnabled: true,
+			expects: func(t *testing.T, opts Options, err error) {
+				require.NoError(t, err)
+				assert.False(t, opts.IsOpenShiftVendor)
+				assert.False(t, opts.COOInstalled)
+				assert.Empty(t, opts.CRDEstablishedAnnotation)
+			},
+		},
+		"platform collection is enabled, non-OpenShift cluster, CRDs not established": {
+			resources: func() []client.Object {
+				ret := createResources()
+				for i, obj := range ret {
+					if mc, ok := obj.(*clusterv1.ManagedCluster); ok {
+						mc.Labels[clusterinfov1beta1.LabelKubeVendor] = "Other"
+						delete(mc.Labels, clusterinfov1beta1.OCPVersionMajor)
+						ret[i] = mc
+						break
+					}
+				}
+				return ret
+			},
+			addon:           platformManagedClusterAddOn,
+			platformEnabled: true,
+			expects: func(t *testing.T, opts Options, err error) {
+				require.NoError(t, err)
+				assert.False(t, opts.IsOpenShiftVendor)
+				assert.False(t, opts.COOInstalled)
+				assert.Empty(t, opts.CRDEstablishedAnnotation)
+			},
+		},
 		"TLS profile values are extracted from feedback": {
 			resources: func() []client.Object {
 				ret := createResources()
