@@ -217,3 +217,56 @@ func TestIsOpenShiftVendor(t *testing.T) {
 		})
 	}
 }
+
+func TestIsHostedMode(t *testing.T) {
+	cases := []struct {
+		name     string
+		cluster  *clusterv1.ManagedCluster
+		expected bool
+	}{
+		{
+			name: "hosted mode annotation present",
+			cluster: &clusterv1.ManagedCluster{
+				Annotations: map[string]string{
+					addoncfg.KlusterletDeployModeAnnotation: addoncfg.KlusterletDeployModeHosted,
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "different deploy mode (Standalone)",
+			cluster: &clusterv1.ManagedCluster{
+				Annotations: map[string]string{
+					addoncfg.KlusterletDeployModeAnnotation: "Standalone",
+				},
+			},
+			expected: false,
+		},
+		{
+			name: "annotation missing",
+			cluster: &clusterv1.ManagedCluster{
+				Annotations: map[string]string{},
+			},
+			expected: false,
+		},
+		{
+			name:     "no annotations at all",
+			cluster:  &clusterv1.ManagedCluster{},
+			expected: false,
+		},
+		{
+			name:     "nil cluster",
+			cluster:  nil,
+			expected: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			result := IsHostedMode(c.cluster)
+			if result != c.expected {
+				t.Errorf("expected IsHostedMode to be %v, got %v", c.expected, result)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	intstr "k8s.io/apimachinery/pkg/util/intstr"
@@ -31,8 +33,11 @@ import (
 	workv1 "open-cluster-management.io/api/work/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+var errAccessDenied = errors.New("access denied")
 
 func TestBuildOptions(t *testing.T) {
 	t.Setenv("UNIT_TEST", "true")
@@ -433,6 +438,69 @@ func TestBuildOptions(t *testing.T) {
 				assert.Equal(t, "VersionTLS13", opts.TLSMinVersion)
 				assert.Equal(t, "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384", opts.TLSCipherSuites)
 				assert.Equal(t, "X25519,secp256r1", opts.TLSGroups)
+				assert.False(t, opts.HostedMode)
+			},
+		},
+		"TLS profile values are read from hub API in hosted mode": {
+			resources: func() []client.Object {
+				res := filterOutResource[*clusterv1.ManagedCluster](createResources(), "")
+				res = append(res, &clusterv1.ManagedCluster{
+					Name: spokeName,
+					Labels: map[string]string{
+						config.ManagedClusterLabelClusterID: "test-cluster-id",
+						clusterinfov1beta1.LabelKubeVendor:  string(clusterinfov1beta1.KubeVendorOpenShift),
+						clusterinfov1beta1.OCPVersionMajor:  "5",
+					},
+					Annotations: map[string]string{
+						addoncfg.KlusterletDeployModeAnnotation: addoncfg.KlusterletDeployModeHosted,
+					},
+				})
+				// Add the TLS profile ConfigMap on the hub (not via ManifestWork feedback)
+				res = append(res, &corev1.ConfigMap{
+					Name:      addoncfg.TLSProfileConfigMapName,
+					Namespace: addoncfg.TLSProfileConfigMapNamespace,
+					Data: map[string]string{
+						addoncfg.TLSMinVersionDataKey:   "VersionTLS13",
+						addoncfg.TLSCipherSuitesDataKey: "TLS_AES_128_GCM_SHA256",
+					},
+				})
+				return res
+			},
+			addon:           platformManagedClusterAddOn,
+			platformEnabled: true,
+			expects: func(t *testing.T, opts Options, err error) {
+				require.NoError(t, err)
+				assert.True(t, opts.HostedMode)
+				assert.True(t, opts.TLSProfileEnabled)
+				assert.Equal(t, "VersionTLS13", opts.TLSMinVersion)
+				assert.Equal(t, "TLS_AES_128_GCM_SHA256", opts.TLSCipherSuites)
+			},
+		},
+		"TLS profile defaults gracefully in hosted mode when ConfigMap not found": {
+			resources: func() []client.Object {
+				res := filterOutResource[*clusterv1.ManagedCluster](createResources(), "")
+				res = append(res, &clusterv1.ManagedCluster{
+					Name: spokeName,
+					Labels: map[string]string{
+						config.ManagedClusterLabelClusterID: "test-cluster-id",
+						clusterinfov1beta1.LabelKubeVendor:  string(clusterinfov1beta1.KubeVendorOpenShift),
+						clusterinfov1beta1.OCPVersionMajor:  "5",
+					},
+					Annotations: map[string]string{
+						addoncfg.KlusterletDeployModeAnnotation: addoncfg.KlusterletDeployModeHosted,
+					},
+				})
+				// No TLS profile ConfigMap — should fall back to defaults
+				return res
+			},
+			addon:           platformManagedClusterAddOn,
+			platformEnabled: true,
+			expects: func(t *testing.T, opts Options, err error) {
+				require.NoError(t, err)
+				assert.True(t, opts.HostedMode)
+				assert.True(t, opts.TLSProfileEnabled)
+				assert.Empty(t, opts.TLSMinVersion, "should be empty when ConfigMap not found")
+				assert.Empty(t, opts.TLSCipherSuites, "should be empty when ConfigMap not found")
 			},
 		},
 		"user workloads collection is enabled": {
@@ -1136,4 +1204,155 @@ func extractMetricsFilterFromServiceMonitor(sm *prometheusv1.ServiceMonitor) []s
 	}
 
 	return []string{}
+}
+
+// TestBuildOptions_HostedTLSHubReadError verifies that Build() propagates non-NotFound
+// errors when reading the ocm-tls-profile ConfigMap from the hub API in hosted mode.
+func TestBuildOptions_HostedTLSHubReadError(t *testing.T) {
+	t.Setenv("UNIT_TEST", "true")
+	const (
+		hubNamespace = "test-hub-namespace"
+		spokeName    = "test-spoke"
+	)
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, kubescheme.AddToScheme(scheme))
+	require.NoError(t, configv1.AddToScheme(scheme))
+	require.NoError(t, routev1.AddToScheme(scheme))
+	require.NoError(t, cooprometheusv1alpha1.AddToScheme(scheme))
+	require.NoError(t, cooprometheusv1.AddToScheme(scheme))
+	require.NoError(t, prometheusv1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme))
+	require.NoError(t, addonapiv1beta1.Install(scheme))
+	require.NoError(t, hyperv1.AddToScheme(scheme))
+	require.NoError(t, workv1.Install(scheme))
+
+	platformAgent := &cooprometheusv1alpha1.PrometheusAgent{
+		Name:      "test-prometheus-agent",
+		Namespace: hubNamespace,
+		Labels:    config.PlatformPrometheusMatchLabels,
+		Spec: cooprometheusv1alpha1.PrometheusAgentSpec{
+			CommonPrometheusFields: cooprometheusv1.CommonPrometheusFields{
+				RemoteWrite: []cooprometheusv1.RemoteWriteSpec{
+					{Name: ptr.To(config.RemoteWriteCfgName)},
+				},
+				Secrets: []string{config.ClientCertSecretName, config.HubCASecretName},
+			},
+		},
+	}
+
+	cmao := &addonapiv1beta1.ClusterManagementAddOn{
+		Name: addoncfg.Name,
+		UID:  types.UID("test-cmao-uid"),
+	}
+	require.NoError(t, controllerutil.SetOwnerReference(cmao, platformAgent, scheme))
+
+	resources := []client.Object{
+		&corev1.Namespace{Name: hubNamespace},
+		&corev1.Namespace{Name: spokeName},
+		&clusterv1.ManagedCluster{
+			Name: spokeName,
+			Labels: map[string]string{
+				config.ManagedClusterLabelClusterID: "test-cluster-id",
+				clusterinfov1beta1.LabelKubeVendor:  string(clusterinfov1beta1.KubeVendorOpenShift),
+				clusterinfov1beta1.OCPVersionMajor:  "5",
+			},
+			Annotations: map[string]string{
+				addoncfg.KlusterletDeployModeAnnotation: addoncfg.KlusterletDeployModeHosted,
+			},
+		},
+		&corev1.ConfigMap{
+			Name:      config.ImagesConfigMapObjKey.Name,
+			Namespace: config.ImagesConfigMapObjKey.Namespace,
+			Data: map[string]string{
+				"obo_prometheus_rhel9_operator": "obo-prom-operator-image",
+				"kube_rbac_proxy":               "kube-rbac-proxy-image",
+				"prometheus_config_reloader":    "prometheus-config-reload-image",
+				"kube_state_metrics":            "quay.io/kube/kube-state-metrics",
+				"node_exporter":                 "quay.io/kube/node-exporter",
+				"prometheus":                    "quay.io/prometheus/prometheus",
+				"endpoint_monitoring_operator":  "endpoint-monitoring-operator-image",
+			},
+		},
+		platformAgent,
+		cmao,
+		&corev1.Secret{
+			Name:      config.AlertmanagerAccessorSecretName,
+			Namespace: addoncfg.InstallNamespace,
+			Data:      map[string][]byte{"key": []byte("data"), "pass": []byte("data")},
+		},
+		&corev1.Secret{
+			Name:      config.ClientCertSecretName,
+			Namespace: config.HubInstallNamespace,
+			Data:      map[string][]byte{"tls.crt": []byte("test-crt"), "tls.key": []byte("test-key")},
+		},
+		&corev1.Secret{
+			Name:      config.HubCASecretName,
+			Namespace: config.HubInstallNamespace,
+			Data:      map[string][]byte{"ca.crt": []byte("test-ca")},
+		},
+		&corev1.Secret{
+			Name:      config.ClientCertSecretName,
+			Namespace: hubNamespace,
+			Data:      map[string][]byte{"tls.crt": []byte("test-crt"), "tls.key": []byte("test-key")},
+		},
+		&corev1.Secret{
+			Name:      config.HubCASecretName,
+			Namespace: hubNamespace,
+			Data:      map[string][]byte{"ca.crt": []byte("test-ca")},
+		},
+		&configv1.ClusterVersion{
+			Name: "version",
+			Spec: configv1.ClusterVersionSpec{
+				ClusterID: configv1.ClusterID("97e51387-3da1-4ae4-89e3-f29bcd42fd42"),
+			},
+		},
+	}
+
+	forbiddenErr := apierrors.NewForbidden(corev1.Resource("configmaps"), addoncfg.TLSProfileConfigMapName, errAccessDenied)
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(resources...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key == (types.NamespacedName{Namespace: addoncfg.TLSProfileConfigMapNamespace, Name: addoncfg.TLSProfileConfigMapName}) {
+					return forbiddenErr
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	optsBuilder := &OptionsBuilder{Client: fakeClient}
+
+	managedClusters := &clusterv1.ManagedClusterList{}
+	require.NoError(t, fakeClient.List(context.Background(), managedClusters))
+	require.Len(t, managedClusters.Items, 1)
+
+	hubEp, _ := url.Parse("http://remote-write.example.com")
+	mcAddon := &addonapiv1beta1.ManagedClusterAddOn{
+		Namespace: spokeName,
+		Name:      "observability-controller",
+		Status: addonapiv1beta1.ManagedClusterAddOnStatus{
+			ConfigReferences: []addonapiv1beta1.ConfigReference{
+				{
+					Group:    "monitoring.rhobs",
+					Resource: cooprometheusv1alpha1.PrometheusAgentName,
+					DesiredConfig: &addonapiv1beta1.ConfigSpecHash{
+						Name:      platformAgent.Name,
+						Namespace: platformAgent.Namespace,
+					},
+				},
+			},
+		},
+	}
+
+	_, err := optsBuilder.Build(context.Background(), mcAddon, &managedClusters.Items[0], addon.Options{
+		Platform: addon.PlatformOptions{
+			Metrics: addon.MetricsOptions{CollectionEnabled: true, HubEndpoint: *hubEp},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read TLS profile ConfigMap from hub")
 }
