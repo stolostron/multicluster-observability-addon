@@ -234,13 +234,32 @@ func setupSecurityProfileWatcher(ctx context.Context, kubeConfig *rest.Config, m
 		return fmt.Errorf("failed to get TLS profile spec: %w", err)
 	}
 
+	adherencePolicy, err := tlshelper.FetchTLSAdherencePolicy(ctx)
+	if err != nil {
+		logger.Info("unable to get TLS adherence policy, defaulting to NoOpinion", "error", err)
+	}
+
 	watcher := &tlsutil.SecurityProfileWatcher{
-		Client:                mgr.GetClient(),
-		InitialTLSProfileSpec: *tlsProfileSpec,
+		Client:                    mgr.GetClient(),
+		InitialTLSProfileSpec:     *tlsProfileSpec,
+		InitialTLSAdherencePolicy: adherencePolicy,
 		OnProfileChange: func(_ context.Context, oldProfile, newProfile configv1.TLSProfileSpec) {
+			if !tlshelper.ShouldRestartOnTLSProfileChange(adherencePolicy) {
+				logger.Info("TLS profile changed but adherence policy does not require honoring it, skipping restart",
+					"adherencePolicy", adherencePolicy,
+				)
+				return
+			}
 			logger.Info("TLS profile changed, shutting down to reload",
 				"oldProfile", oldProfile,
 				"newProfile", newProfile,
+			)
+			os.Exit(0)
+		},
+		OnAdherencePolicyChange: func(_ context.Context, oldPolicy, newPolicy configv1.TLSAdherencePolicy) {
+			logger.Info("TLS adherence policy changed, shutting down to reload",
+				"oldPolicy", oldPolicy,
+				"newPolicy", newPolicy,
 			)
 			os.Exit(0)
 		},
