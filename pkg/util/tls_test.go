@@ -266,6 +266,85 @@ func TestTLSGroupsToCurvePreferences(t *testing.T) {
 	}
 }
 
+func TestFetchTLSAdherencePolicy(t *testing.T) {
+	tests := []struct {
+		name       string
+		adherence  configv1.TLSAdherencePolicy
+		wantPolicy configv1.TLSAdherencePolicy
+	}{
+		{
+			name:       "returns StrictAllComponents when set",
+			adherence:  configv1.TLSAdherencePolicyStrictAllComponents,
+			wantPolicy: configv1.TLSAdherencePolicyStrictAllComponents,
+		},
+		{
+			name:       "returns LegacyAdheringComponentsOnly when set",
+			adherence:  configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly,
+			wantPolicy: configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly,
+		},
+		{
+			name:       "returns NoOpinion (empty) when unset",
+			adherence:  configv1.TLSAdherencePolicyNoOpinion,
+			wantPolicy: configv1.TLSAdherencePolicyNoOpinion,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer resetTLSState()
+			setFakeClient(newAPIServerWithProfile(nil, tt.adherence))
+
+			policy, err := FetchTLSAdherencePolicy(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPolicy, policy)
+		})
+	}
+}
+
+func TestFetchTLSAdherencePolicy_NotFound(t *testing.T) {
+	defer resetTLSState()
+	// No APIServer object — should return NoOpinion without error
+	setFakeClient()
+
+	policy, err := FetchTLSAdherencePolicy(context.Background())
+	// FetchAPIServerTLSAdherencePolicy returns an error when the resource is not found
+	require.Error(t, err)
+	assert.Equal(t, configv1.TLSAdherencePolicyNoOpinion, policy)
+}
+
+func TestShouldRestartOnTLSProfileChange(t *testing.T) {
+	tests := []struct {
+		name        string
+		policy      configv1.TLSAdherencePolicy
+		wantRestart bool
+	}{
+		{
+			name:        "NoOpinion (empty) — should NOT restart",
+			policy:      configv1.TLSAdherencePolicyNoOpinion,
+			wantRestart: false,
+		},
+		{
+			name:        "LegacyAdheringComponentsOnly — should NOT restart",
+			policy:      configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly,
+			wantRestart: false,
+		},
+		{
+			name:        "StrictAllComponents — should restart",
+			policy:      configv1.TLSAdherencePolicyStrictAllComponents,
+			wantRestart: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ShouldRestartOnTLSProfileChange(tt.policy)
+			assert.Equal(t, tt.wantRestart, got,
+				"ShouldRestartOnTLSProfileChange(%q) = %v, want %v",
+				tt.policy, got, tt.wantRestart)
+		})
+	}
+}
+
 func resetTLSState() {
 	tlsProfileSpec = nil
 	tlsConfig = nil
