@@ -81,16 +81,18 @@ func wlTableUtil(usageMetric, requestMetric, selector, by string) string {
 	return wlTable(usageMetric, selector, by) + " / " + wlTable(requestMetric, selector, by)
 }
 
-// wlSignal matches an identity whose usage, request, or recommendation is above zero.
-func wlSignal(usage, request, rec, selector, by string) string {
-	return fmt.Sprintf(`((%s) > 0) or ((%s) > 0) or ((%s) > 0)`,
-		wlTable(usage, selector, by), wlTable(request, selector, by), wlTable(rec, selector, by))
+// wlSignal matches an identity whose usage or request is above zero.
+// Recommendation is that usage times the recommendation percentage, so it cannot
+// surface a row that usage does not already keep.
+func wlSignal(usage, request, selector, by string) string {
+	return fmt.Sprintf(`((%s) > 0) or ((%s) > 0)`,
+		wlTable(usage, selector, by), wlTable(request, selector, by))
 }
 
-// wlShownIf keeps a table value when usage, request, or recommendation is above zero.
-// A zero sample is kept when another of those three is above zero. Limit-only series are dropped.
-func wlShownIf(value, usage, request, rec, selector, by string) string {
-	return fmt.Sprintf(`(%s) and on (%s) (%s)`, value, by, wlSignal(usage, request, rec, selector, by))
+// wlShownIf keeps a table value when usage or request is above zero.
+// A zero sample is kept when the other of those two is above zero. Limit-only series are dropped.
+func wlShownIf(value, usage, request, selector, by string) string {
+	return fmt.Sprintf(`(%s) and on (%s) (%s)`, value, by, wlSignal(usage, request, selector, by))
 }
 
 // unsetLimitQuery returns the limit, or +Inf when a request exists and no limit is set.
@@ -126,7 +128,7 @@ func WorkloadCPURecommendationPanel(datasourceName string) panelgroup.Option {
 		Description: "CPU recommendation across all workloads in the selected cluster",
 		Query:       wlStatWindow("acm_rs:workload:cpu_recommendation", cpuSelector),
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreAuto,
 		FontSize:    40,
 		Thresholds:  nsStatThreshold,
 	})
@@ -139,7 +141,7 @@ func WorkloadCPUUsagePanel(datasourceName string) panelgroup.Option {
 		Description: "CPU usage across all workloads in the selected cluster",
 		Query:       wlStatWindow("acm_rs:workload:cpu_usage", cpuSelector),
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreAuto,
 		FontSize:    40,
 		Thresholds:  nsStatThreshold,
 	})
@@ -152,7 +154,7 @@ func WorkloadCPURequestPanel(datasourceName string) panelgroup.Option {
 		Description: "CPU request across all workloads in the selected cluster",
 		Query:       wlStatWindow("acm_rs:workload:cpu_request", cpuSelector),
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreAuto,
 		FontSize:    40,
 		Thresholds:  nsStatThreshold,
 	})
@@ -165,7 +167,7 @@ func WorkloadCPULimitPanel(datasourceName string) panelgroup.Option {
 		Description: "CPU limit across all workloads in the selected cluster",
 		Query:       wlStatWindow("acm_rs:workload:cpu_limit", cpuSelector),
 		Unit:        &dashboards.DecimalUnit,
-		Decimals:    2,
+		Decimals:    cpuCoreAuto,
 		FontSize:    40,
 		Thresholds:  nsStatThreshold,
 	})
@@ -368,11 +370,11 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 			},
 			EnableFiltering: true,
 		}),
-		panel.AddQuery(query.PromQL(wlShownIf(wlTableUtil(usage, request, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShownIf(wlTable(usage, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShownIf(wlTable(request, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShownIf(wlTable(limit, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShownIf(wlTable(rec, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTableUtil(usage, request, selector, by), usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(usage, selector, by), usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(request, selector, by), usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(limit, selector, by), usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(rec, selector, by), usage, request, selector, by), dashboards.AddQueryDataSource(datasourceName))),
 	}
 	return panelgroup.AddPanel(title, options...)
 }
