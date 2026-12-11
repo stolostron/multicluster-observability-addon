@@ -87,14 +87,8 @@ func wlSignal(usage, request, rec, selector, by string) string {
 		wlTable(usage, selector, by), wlTable(request, selector, by), wlTable(rec, selector, by))
 }
 
-// wlShown returns a table value only when that identity has something to act on.
-// A zero sample is kept when another of usage, request, or recommendation is above zero.
-func wlShown(metric, usage, request, rec, selector, by string) string {
-	base := wlTable(metric, selector, by)
-	return fmt.Sprintf(`((%s) > 0) or ((%s) and on (%s) (%s))`, base, base, by, wlSignal(usage, request, rec, selector, by))
-}
-
-// wlShownIf keeps a joined column, such as limit or utilization, on actionable rows only.
+// wlShownIf keeps a table value when usage, request, or recommendation is above zero.
+// A zero sample is kept when another of those three is above zero. Limit-only series are dropped.
 func wlShownIf(value, usage, request, rec, selector, by string) string {
 	return fmt.Sprintf(`(%s) and on (%s) (%s)`, value, by, wlSignal(usage, request, rec, selector, by))
 }
@@ -375,10 +369,10 @@ func resourceTable(title, description, datasourceName, selector, usage, request,
 			EnableFiltering: true,
 		}),
 		panel.AddQuery(query.PromQL(wlShownIf(wlTableUtil(usage, request, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShown(usage, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShown(request, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(usage, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(request, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
 		panel.AddQuery(query.PromQL(wlShownIf(wlTable(limit, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
-		panel.AddQuery(query.PromQL(wlShown(rec, usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
+		panel.AddQuery(query.PromQL(wlShownIf(wlTable(rec, selector, by), usage, request, rec, selector, by), dashboards.AddQueryDataSource(datasourceName))),
 	}
 	return panelgroup.AddPanel(title, options...)
 }

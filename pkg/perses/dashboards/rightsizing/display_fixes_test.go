@@ -51,12 +51,11 @@ func TestResourceTablesOmitRowsWithNothingToActOn(t *testing.T) {
 				for i, q := range p.Spec.Queries {
 					expr := promQL(t, q.Spec.Plugin.Spec)
 					assert.Contains(t, expr, "> 0", "query %d must drop an all-zero identity", i)
+					assert.Contains(t, expr, "and on (", "query %d must keep the value only when the signal matches", i)
 					assert.NotContains(t, expr, "+Inf", "query %d must not invent an unlimited table cell", i)
 					assert.NotContains(t, expr, "acm_rs:pod:info", "query %d must not create an inventory-only row", i)
 					assert.NotContains(t, expr, "@ end()")
 				}
-				assert.Contains(t, promQL(t, p.Spec.Queries[0].Spec.Plugin.Spec), "and on (")
-				assert.Contains(t, promQL(t, p.Spec.Queries[3].Spec.Plugin.Spec), "and on (")
 			}
 			assert.Positive(t, tables)
 		})
