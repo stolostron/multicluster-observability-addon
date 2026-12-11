@@ -111,6 +111,7 @@ $(PROMTOOL):
 .PHONY: test-promql
 test-promql: $(PROMTOOL) ## Evaluate generated right-sizing queries with a pinned promtool binary.
 	PROMTOOL="$(PROMTOOL)" go test -tags=promql -run 'WithPromtool$$' -count=1 ./internal/analytics/rightsizing/workload
+	cd pkg/perses && PROMTOOL="$(PROMTOOL)" go test -tags=promql -run 'WithPromtool$$' -count=1 ./dashboards/rightsizing
 
 .PHONY: bench
 bench: ## Run Go performance benchmarks with memory allocation profiling
