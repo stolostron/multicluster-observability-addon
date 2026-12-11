@@ -166,11 +166,15 @@ func concretePromQL(expr, pod string) string {
 	).Replace(expr)
 }
 
-// tableIdentities returns the rows the filter must keep or drop: a zero request stays, all zeros and limit-only do not.
+// tableIdentities returns the rows the filter must keep or drop.
+// idle and pending exist only because request is above zero. dead and cap stay hidden.
 func tableIdentities() []tableIdentity {
 	return []tableIdentity{
 		{name: "used", usage: f64(2), request: f64(0), rec: f64(0)},
 		{name: "busy", usage: f64(1), request: f64(4), rec: f64(2), limit: f64(8)},
+		{name: "idle", usage: f64(0), request: f64(2), rec: f64(0)},
+		{name: "pending", request: f64(1)},
+		{name: "tiny", usage: f64(0.00413), request: f64(0.004), rec: f64(0.004543)},
 		{name: "dead", usage: f64(0), request: f64(0), rec: f64(0), limit: f64(8)},
 		{name: "cap", limit: f64(9)},
 	}
@@ -184,7 +188,7 @@ type tableIdentity struct {
 	limit   *float64
 }
 
-// tableSeries builds the raw samples behind the four table identities.
+// tableSeries builds the raw samples behind the table identities.
 func tableSeries(pod bool) []inputSeries {
 	var out []inputSeries
 	for _, id := range tableIdentities() {

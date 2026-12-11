@@ -166,9 +166,7 @@ func TestCPUCoreDisplayKeepsSmallValues(t *testing.T) {
 	overview, err := BuildWorkloadRightSizing(testProject, testDatasource, testClusterLbl)
 	require.NoError(t, err)
 	for _, name := range []string{"CPU Recommendation", "CPU Usage", "CPU Request", "CPU Limit"} {
-		got := statDecimalPlaces(t, overview.Dashboard.Spec, name)
-		require.NotNil(t, got, name)
-		assert.Equal(t, 2, *got, name)
+		assert.Nil(t, statDecimalPlaces(t, overview.Dashboard.Spec, name), "%s uses Perses auto precision", name)
 	}
 
 	for _, tc := range []struct {
