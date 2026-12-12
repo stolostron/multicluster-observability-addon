@@ -148,8 +148,9 @@ func TestAllPossibleDashboardNames(t *testing.T) {
 }
 
 // allDashboardNames is the exact, sorted set of dashboard names that every
-// builder combined is expected to produce. Update it only when a dashboard is
-// intentionally added, renamed, or removed.
+// builder combined is expected to produce, plus any retiredDashboardNames
+// kept around so cleanupOrphanDashboards can still recognize and delete them.
+// Update it only when a dashboard is intentionally added, renamed, or removed.
 var allDashboardNames = []string{
 	"acm-alert-analysis",
 	"acm-alerts-by-cluster",
@@ -181,8 +182,9 @@ var allDashboardNames = []string{
 	"acm-virtual-machines-service-level",
 	"acm-virtual-machines-top-consumers",
 	"acm-virtual-machines-utilization",
-	"api-server-overview",
+	"api-server-overview", // retired, kept for upgrade cleanup; see retiredDashboardNames
 	"etcd-overview",
+	"k8s-apiserver",
 	"k8s-compute-resources-cluster",
 	"k8s-compute-resources-namespace-pods",
 	"k8s-compute-resources-namespace-workloads",
@@ -209,12 +211,13 @@ var allDashboardNames = []string{
 	"thanos-store-overview",
 }
 
-// Dashboard names produced by the community-mixins Kubernetes and etcd mixins,
-// which emit v1alpha2 PersesDashboards that runtimeObjectsToDashboardCRs
-// converts to the v1alpha1 CRs applied on the hub.
+// Dashboard names produced by buildK8sPersesDashboards: the community-mixins
+// Kubernetes and etcd mixins (which emit v1alpha2 PersesDashboards that
+// runtimeObjectsToDashboardCRs converts to the v1alpha1 CRs applied on the
+// hub), plus the custom API server dashboard built from dashboard.Builder.
 var k8sMixinDashboardNames = []string{
-	"api-server-overview",
 	"etcd-overview",
+	"k8s-apiserver",
 	"kubernetes-multi-cluster-resources-overview",
 	"kubernetes-namespace-resources-overview",
 	"kubernetes-node-resources-overview",

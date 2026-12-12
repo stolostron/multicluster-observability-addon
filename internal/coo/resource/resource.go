@@ -26,6 +26,7 @@ import (
 	cmanifests "github.com/stolostron/multicluster-observability-addon/internal/coo/manifests"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm"
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
+	k8sapiserver "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/apiserver"
 	compute "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/compute"
 	networking "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/networking"
 	slo "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/slo"
@@ -643,6 +644,15 @@ var (
 	knownDashboardNamesOnce sync.Once
 )
 
+// retiredDashboardNames lists dashboard CR names that a previous builder used
+// to produce but no current builder emits anymore. cleanupOrphanDashboards
+// only deletes names it recognizes, so without this a retired dashboard would
+// never be cleaned up and would linger alongside its replacement after an
+// upgrade.
+var retiredDashboardNames = map[string]struct{}{
+	"api-server-overview": {}, // replaced by k8s-apiserver (ACM-50282)
+}
+
 func allPossibleDashboardNames() map[string]struct{} {
 	knownDashboardNamesOnce.Do(func() {
 		allBuilders := []func() ([]persesv1.PersesDashboard, error){
@@ -659,6 +669,9 @@ func allPossibleDashboardNames() map[string]struct{} {
 		}
 
 		knownDashboardNames = map[string]struct{}{}
+		for name := range retiredDashboardNames {
+			knownDashboardNames[name] = struct{}{}
+		}
 		for _, fn := range allBuilders {
 			dbs, err := fn()
 			if err != nil {
@@ -855,6 +868,15 @@ func buildK8sPersesDashboards() ([]persesv1.PersesDashboard, error) {
 		}
 		result = append(result, dbs...)
 	}
+
+	apiServerDbs, err := buildFromBuilders([]dashboardBuilderFunc{
+		k8sapiserver.BuildAPIServerOverview,
+	}, dsThanos, addoncfg.InstallNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build Kubernetes API server dashboard: %w", err)
+	}
+	result = append(result, apiServerDbs...)
+
 	return result, nil
 }
 
