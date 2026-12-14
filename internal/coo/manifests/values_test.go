@@ -80,6 +80,23 @@ func TestBuildValuesUsesCustomAPIServerDashboard(t *testing.T) {
 	}
 }
 
+// The custom etcd dashboard must replace the upstream community-mixins one,
+// which ships under a different name and panel set than the Grafana original.
+// See ACM-53040.
+func TestBuildValuesUsesCustomETCDDashboard(t *testing.T) {
+	values := BuildValues(metricsUIOptions(), false, true, false)
+	names := dashboardNameSet(values.Dashboards)
+
+	assert.Contains(t, names, "k8s-etcd")
+	assert.NotContains(t, names, "etcd-overview")
+
+	for _, db := range values.Dashboards {
+		if db.Name == "k8s-etcd" {
+			assert.NotEmpty(t, db.Data)
+		}
+	}
+}
+
 func metricsUIOptions() addon.Options {
 	return addon.Options{
 		Platform: addon.PlatformOptions{
