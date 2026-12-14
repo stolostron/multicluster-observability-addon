@@ -60,35 +60,6 @@ else
     echo "Warning: open-cluster-management.io/api module not found in Go cache, skipping OCM CRD sync."
 fi
 
-# 1.2 HyperShift
-HYPERSHIFT_DIR="$(go list -m -f '{{.Dir}}' github.com/openshift/hypershift/api 2>/dev/null || true)"
-if [ -n "${HYPERSHIFT_DIR}" ] && [ -d "${HYPERSHIFT_DIR}" ]; then
-    echo "Syncing HyperShift CRDs from ${HYPERSHIFT_DIR}..."
-    HC_CRD="${HYPERSHIFT_DIR}/hypershift/v1beta1/zz_generated.featuregated-crd-manifests/hostedclusters.hypershift.openshift.io/AAA_ungated.yaml"
-    if [ -f "${HC_CRD}" ]; then
-        cp "${HC_CRD}" "${TARGET_DIR}/hostedclusters.hypershift.openshift.io.yaml"
-        # Strip invalid trailing-slash annotation from HyperShift CRD
-        # (Kubernetes >= 1.30 apiserver rejects "feature-gate.release.openshift.io/: true")
-        if command -v yq >/dev/null 2>&1; then
-            yq eval 'del(.metadata.annotations["feature-gate.release.openshift.io/"]) | del(.metadata.annotations | select(length == 0))' -i "${TARGET_DIR}/hostedclusters.hypershift.openshift.io.yaml"
-        elif command -v python3 >/dev/null 2>&1; then
-            python3 -c "
-import sys, re
-with open(sys.argv[1], 'r') as f:
-    c = f.read()
-c = re.sub(r'  annotations:\n    feature-gate\.release\.openshift\.io/: [^\n]+\n', '', c)
-with open(sys.argv[1], 'w') as f:
-    f.write(c)
-" "${TARGET_DIR}/hostedclusters.hypershift.openshift.io.yaml"
-        else
-            echo "Error: yq or python3 is required to sanitize the HyperShift CRD" >&2
-            exit 1
-        fi
-    fi
-else
-    echo "Warning: github.com/openshift/hypershift/api module not found in Go cache, skipping HyperShift CRD sync."
-fi
-
 echo "=== 2. Downloading remote operand CRDs ==="
 
 # 2.1 OpenTelemetry Operator

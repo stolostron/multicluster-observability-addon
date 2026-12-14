@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	corev1 "k8s.io/api/core/v1"
@@ -44,16 +43,11 @@ const (
 	ClusterIDMetricLabel             = "clusterID"
 	ManagementClusterNameMetricLabel = "managementcluster"
 	ManagementClusterIDMetricLabel   = "managementclusterID"
+	// HCPSourceMetricLabel marks series scraped through the HCP ScrapeConfigs. It is set and dropped by
+	// the UWL PrometheusAgent and is never forwarded to the hub.
+	HCPSourceMetricLabel = "acm_hcp_source"
 
 	TargetNamespaceAnnotation = "observability.open-cluster-management.io/target-namespace"
-
-	// Hypershift
-	LocalManagedClusterLabel              = "local-cluster"
-	HypershiftAddonStateLabel             = "feature.open-cluster-management.io/addon-hypershift-addon"
-	HypershiftEtcdServiceMonitorName      = "etcd"
-	HypershiftApiServerServiceMonitorName = "kube-apiserver"
-	AcmEtcdServiceMonitorName             = "acm-etcd"
-	AcmApiServerServiceMonitorName        = "acm-kube-apiserver"
 
 	RemoteWriteCfgName            = "acm-observability"
 	ScrapeClassCfgName            = "ocp-monitoring"
@@ -202,16 +196,6 @@ func overrideImage(image string, registries []addonapiv1beta1.ImageMirror, logge
 		logger.Info("Registry override ignored as it does not reference a full image", "source", registry.Source, "mirror", registry.Mirror, "image", image)
 	}
 	return image
-}
-
-func HasHostedCLusters(ctx context.Context, c client.Client, logger logr.Logger) bool {
-	hostedClusters := &hyperv1.HostedClusterList{}
-	if err := c.List(ctx, hostedClusters, &client.ListOptions{}); err != nil {
-		logger.Error(err, "failed to list HostedClusterList")
-		return false
-	}
-
-	return len(hostedClusters.Items) != 0
 }
 
 func GetTrimmedClusterID(clusterID string) string {

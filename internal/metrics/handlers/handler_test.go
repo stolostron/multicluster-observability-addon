@@ -10,7 +10,6 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	routev1 "github.com/openshift/api/route/v1"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
@@ -57,7 +56,6 @@ func TestBuildOptions(t *testing.T) {
 	require.NoError(t, prometheusv1.AddToScheme(scheme))
 	require.NoError(t, clusterv1.Install(scheme))
 	require.NoError(t, addonapiv1beta1.Install(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
 	require.NoError(t, workv1.Install(scheme))
 
 	platformAgent := &cooprometheusv1alpha1.PrometheusAgent{
@@ -615,9 +613,9 @@ func TestBuildOptions(t *testing.T) {
 				assert.Nil(t, opts.Platform.PrometheusAgent)
 				assert.Equal(t, uwlAgent.Spec.LogLevel, opts.UserWorkloads.PrometheusAgent.Spec.LogLevel)
 				// Check that relabelling is added to the remote write config
-				assert.Equal(t, spokeName, *opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs[0].Replacement)
-				assert.Equal(t, config.ClusterNameMetricLabel, opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs[0].TargetLabel)
-				assert.Len(t, opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs, 5)
+				writeRelabels := opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs
+				assert.Equal(t, createWriteRelabelConfigs(spokeName, clusterID, true), writeRelabels)
+				assert.Len(t, writeRelabels, 10)
 				assert.False(t, opts.COOInstalled)
 			},
 		},
@@ -668,7 +666,7 @@ func TestBuildOptions(t *testing.T) {
 				assert.False(t, opts.COOInstalled)
 			},
 		},
-		"user workload is enabled and is hypershift hub": {
+		"user workload is enabled with HCP configs on spoke": {
 			addon: &addonapiv1beta1.ManagedClusterAddOn{
 				Namespace: spokeName,
 				Name:      "observability-controller",
@@ -708,6 +706,14 @@ func TestBuildOptions(t *testing.T) {
 						},
 						{
 							Group:    "",
+							Resource: "scrapeconfigs",
+							DesiredConfig: &addonapiv1beta1.ConfigSpecHash{
+								Name:      "uwl-base",
+								Namespace: hubNamespace,
+							},
+						},
+						{
+							Group:    "",
 							Resource: "prometheusrules",
 							DesiredConfig: &addonapiv1beta1.ConfigSpecHash{
 								Name:      "etcd-base",
@@ -726,44 +732,33 @@ func TestBuildOptions(t *testing.T) {
 				},
 			},
 			resources: func() []client.Object {
-				res := filterOutResource[*clusterv1.ManagedCluster](createResources(), "")
-				res = append(res, &clusterv1.ManagedCluster{
-					Name: "local-cluster-custom-name",
-					Labels: map[string]string{
-						addoncfg.ManagedClusterLabelClusterID:                       "test-cluster-id",
-						"feature.open-cluster-management.io/addon-hypershift-addon": "available",
-						"local-cluster":                    "true",
-						clusterinfov1beta1.LabelKubeVendor: string(clusterinfov1beta1.KubeVendorOpenShift),
-					},
-				})
-				res = append(res, newHCPResources()...)
+				res := createResources()
 				res = append(res, newHCPConfigResources(hubNamespace)...)
+				res = append(res, &cooprometheusv1alpha1.ScrapeConfig{
+					Name:      "uwl-base",
+					Namespace: hubNamespace,
+					Labels:    config.UserWorkloadPrometheusMatchLabels,
+				})
 				return res
 			},
 			userWorkloadsEnabled: true,
 			expects: func(t *testing.T, opts Options, err error) {
 				require.NoError(t, err)
-				assert.NotNil(t, opts.UserWorkloads.ServiceMonitors)
-				assert.Len(t, opts.UserWorkloads.ServiceMonitors, 2)
-				assert.NotNil(t, opts.UserWorkloads.ScrapeConfigs)
-				assert.Len(t, opts.UserWorkloads.ScrapeConfigs, 2)
-				assert.NotNil(t, opts.UserWorkloads.Rules)
+				assert.Len(t, opts.UserWorkloads.ScrapeConfigs, 3)
 				assert.Len(t, opts.UserWorkloads.Rules, 2)
-
-				var etcdMetrics, apiserverMetrics []string
-				for _, sm := range opts.UserWorkloads.ServiceMonitors {
-					if sm.Name == config.AcmEtcdServiceMonitorName {
-						etcdMetrics = extractMetricsFilterFromServiceMonitor(sm)
+				for _, sc := range opts.UserWorkloads.ScrapeConfigs {
+					if sc.Name == "uwl-base" {
+						// Regular UWL scrapeConfigs must drop the HCP marker to prevent identity spoofing.
+						require.Len(t, sc.Spec.MetricRelabelConfigs, 1)
+						assert.Equal(t, "labeldrop", sc.Spec.MetricRelabelConfigs[0].Action)
+						assert.Equal(t, config.HCPSourceMetricLabel, sc.Spec.MetricRelabelConfigs[0].Regex)
+						continue
 					}
-					if sm.Name == config.AcmApiServerServiceMonitorName {
-						apiserverMetrics = extractMetricsFilterFromServiceMonitor(sm)
-					}
+					require.Len(t, sc.Spec.MetricRelabelConfigs, 3)
+					assert.Equal(t, clusterID, sc.Spec.MetricRelabelConfigs[1].Regex)
+					assert.Equal(t, config.HCPSourceMetricLabel, sc.Spec.MetricRelabelConfigs[2].TargetLabel)
 				}
-
-				assert.Equal(t, []string{"etcd_metric", "etcd_rule_dependent_metric"}, etcdMetrics)
-				assert.Equal(t, []string{"apiserver_metric", "apiserver_rule_dependent_metric"}, apiserverMetrics)
-
-				assert.Len(t, opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs, 8)
+				assert.Len(t, opts.UserWorkloads.PrometheusAgent.Spec.CommonPrometheusFields.RemoteWrite[0].WriteRelabelConfigs, 10)
 			},
 		},
 		"proxy configuration is enabled": {
@@ -1165,42 +1160,6 @@ func newManifestWork(name string) *workv1.ManifestWork {
 								},
 							},
 						},
-					},
-				},
-			},
-		},
-	}
-}
-
-func newHCPResources() []client.Object {
-	targetPort := intstr.FromString("target")
-	return []client.Object{
-		&hyperv1.HostedCluster{
-			Name:      "name",
-			Namespace: "namespace",
-			Spec: hyperv1.HostedClusterSpec{
-				ClusterID: "cluster-id",
-			},
-		},
-		&prometheusv1.ServiceMonitor{
-			Name:      config.HypershiftEtcdServiceMonitorName,
-			Namespace: "namespace-name",
-			Spec: prometheusv1.ServiceMonitorSpec{
-				Endpoints: []prometheusv1.Endpoint{
-					{
-						Port: "metrics",
-					},
-				},
-			},
-		},
-		&prometheusv1.ServiceMonitor{
-			Name:      config.HypershiftApiServerServiceMonitorName,
-			Namespace: "namespace-name",
-			Spec: prometheusv1.ServiceMonitorSpec{
-				Endpoints: []prometheusv1.Endpoint{
-					{
-						TargetPort: &targetPort,
-						Port:       "client",
 					},
 				},
 			},

@@ -7,7 +7,6 @@ import (
 	operatorv1 "github.com/openshift/api/operator/v1"
 	routev1 "github.com/openshift/api/route/v1"
 	loggingv1 "github.com/openshift/cluster-logging-operator/api/observability/v1"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	persesv1 "github.com/perses/perses-operator/api/v1alpha1"
@@ -46,7 +45,6 @@ func AddToScheme(s *runtime.Scheme) error {
 	utilruntime.Must(monitoringv1alpha1.AddToScheme(s))    // Adds monitoringstack
 	utilruntime.Must(prometheusv1.AddToScheme(s))          // Adds prometheusRule
 	utilruntime.Must(uiplugin.AddToScheme(s))
-	utilruntime.Must(hyperv1.AddToScheme(s))
 	utilruntime.Must(persesv1.AddToScheme(s))
 	utilruntime.Must(routev1.AddToScheme(s))
 	utilruntime.Must(addonv1alpha1.Install(s))

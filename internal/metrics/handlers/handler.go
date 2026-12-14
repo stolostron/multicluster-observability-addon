@@ -113,7 +113,7 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 
 	// Build Prometheus agents for platform and user workloads
 	if opts.Platform.Metrics.CollectionEnabled {
-		if err = o.buildPrometheusAgent(ctx, &ret, configResources, config.PlatformMetricsCollectorApp, false); err != nil {
+		if err = o.buildPrometheusAgent(ctx, &ret, configResources, config.PlatformMetricsCollectorApp); err != nil {
 			return ret, fmt.Errorf("failed to build platform metrics collector: %w", err)
 		}
 
@@ -129,16 +129,13 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 
 	}
 
-	// Check both if hypershift is enabled and has hosted clusters to limit noisy logs when uwl monitoring is disabled while there is no hostedCluster
-	isHypershiftCluster := IsHypershiftEnabled(managedCluster) && HasHostedCLusters(ctx, o.Client, o.Logger)
-
 	if isOpenShiftVendor && opts.UserWorkloads.Metrics.CollectionEnabled {
-		if err = o.buildPrometheusAgent(ctx, &ret, configResources, config.UserWorkloadMetricsCollectorApp, isHypershiftCluster); err != nil {
+		if err = o.buildPrometheusAgent(ctx, &ret, configResources, config.UserWorkloadMetricsCollectorApp); err != nil {
 			return ret, fmt.Errorf("failed to build user workloads metrics collector: %w", err)
 		}
 
 		// Fetch rules and scrape configs
-		ret.UserWorkloads.ScrapeConfigs = common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](configResources, config.UserWorkloadPrometheusMatchLabels)
+		ret.UserWorkloads.ScrapeConfigs = dropHCPSourceLabel(common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](configResources, config.UserWorkloadPrometheusMatchLabels))
 		if len(ret.UserWorkloads.ScrapeConfigs) == 0 {
 			o.Logger.V(2).Info("No scrape configs found for user workloads")
 		}
@@ -147,6 +144,9 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 		if len(ret.UserWorkloads.Rules) == 0 && len(ret.UserWorkloads.COORules) == 0 {
 			o.Logger.V(2).Info("No rules found for user workloads")
 		}
+
+		// Deliver the HCP etcd/apiserver ScrapeConfigs and PrometheusRules.
+		o.buildHypershiftResources(&ret, ret.ClusterID, configResources)
 	}
 
 	// The agents are copied from the hub-wide default agents, which carry the
@@ -154,16 +154,6 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 	// first, AODC registries as the fallback), the same way as the images list.
 	clusterRegs.ApplyToPrometheusAgent(ret.Platform.PrometheusAgent, opts.Registries, o.Logger)
 	clusterRegs.ApplyToPrometheusAgent(ret.UserWorkloads.PrometheusAgent, opts.Registries, o.Logger)
-
-	if isHypershiftCluster {
-		if opts.UserWorkloads.Metrics.CollectionEnabled {
-			if err = o.buildHypershiftResources(ctx, &ret, managedCluster, configResources); err != nil {
-				return ret, fmt.Errorf("failed to generate hypershift resources: %w", err)
-			}
-		} else {
-			o.Logger.Info("User workload monitoring is needed to monitor Hosted Control Planes managed by the hypershift addon. Ignoring related resources creation.")
-		}
-	}
 
 	// Read TLS profile (OCP 5.0+ only — the ocm-tls-profile ConfigMap is populated by the
 	// OCM registration agent which is not present on older clusters).
@@ -174,6 +164,9 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 	// observe a resource that will never exist on the spoke.
 	isHostedMode := common.IsHostedMode(managedCluster)
 	ret.HostedMode = isHostedMode
+
+	// Read TLS profile from ManifestWork feedback (OCP 5.0+ only — the ocm-tls-profile
+	// ConfigMap is populated by the OCM registration agent which is not present on older clusters).
 	if common.IsOCPVersionAtLeast(managedCluster, 5) {
 		ret.TLSProfileEnabled = true
 		if isHostedMode {
@@ -307,10 +300,11 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 }
 
 // buildPrometheusAgent abstracts the logic of building a Prometheus agent for platform or user workloads
-func (o *OptionsBuilder) buildPrometheusAgent(ctx context.Context, opts *Options, configResources []client.Object, appName string, isHypershift bool) error {
+func (o *OptionsBuilder) buildPrometheusAgent(ctx context.Context, opts *Options, configResources []client.Object, appName string) error {
 	// Fetch Prometheus agent resource
+	isUWL := appName == config.UserWorkloadMetricsCollectorApp
 	labelsMatcher := config.PlatformPrometheusMatchLabels
-	if appName == config.UserWorkloadMetricsCollectorApp {
+	if isUWL {
 		labelsMatcher = config.UserWorkloadPrometheusMatchLabels
 	}
 	platformAgents := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.PrometheusAgent](configResources, labelsMatcher)
@@ -339,7 +333,7 @@ func (o *OptionsBuilder) buildPrometheusAgent(ctx context.Context, opts *Options
 	// add the relabel cfg to all remote write configs
 	for i := range agent.Spec.RemoteWrite {
 		agent.Spec.RemoteWrite[i].WriteRelabelConfigs = append(agent.Spec.RemoteWrite[i].WriteRelabelConfigs,
-			createWriteRelabelConfigs(opts.ClusterName, opts.ClusterID, isHypershift)...)
+			createWriteRelabelConfigs(opts.ClusterName, opts.ClusterID, isUWL)...)
 	}
 
 	// Add proxy configuration to all remoteWrite configurations
@@ -429,40 +423,6 @@ func (o *OptionsBuilder) buildPrometheusAgent(ctx context.Context, opts *Options
 		}
 	}
 
-	return nil
-}
-
-func (o *OptionsBuilder) buildHypershiftResources(ctx context.Context, opts *Options, managedCluster *clusterv1.ManagedCluster, configResources []client.Object) error {
-	etcdScrapeConfigs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](configResources, config.EtcdHcpUserWorkloadPrometheusMatchLabels)
-	etcdRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](configResources, config.EtcdHcpUserWorkloadPrometheusMatchLabels)
-	apiserverScrapeConfigs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](configResources, config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
-	apiserverRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](configResources, config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
-
-	if len(etcdScrapeConfigs) == 0 {
-		o.Logger.V(1).Info("no scrapeConfigs found in configuration resources for etcd HPCs", "expectedLabel", fmt.Sprintf("%+v", config.EtcdHcpUserWorkloadPrometheusMatchLabels))
-	}
-
-	if len(apiserverScrapeConfigs) == 0 {
-		o.Logger.V(1).Info("no scrapeConfigs found in configuration resources for apiserver HPCs", "expectedLabel", fmt.Sprintf("%+v", config.ApiserverHcpUserWorkloadPrometheusMatchLabels))
-	}
-
-	hyper := Hypershift{
-		Client:         o.Client,
-		ManagedCluster: managedCluster,
-		Logger:         o.Logger,
-	}
-
-	hyperResources, err := hyper.GenerateResources(ctx,
-		CollectionConfig{ScrapeConfigs: etcdScrapeConfigs, Rules: etcdRules},
-		CollectionConfig{ScrapeConfigs: apiserverScrapeConfigs, Rules: apiserverRules},
-	)
-	if err != nil {
-		return fmt.Errorf("failed to generate hypershift resources: %w", err)
-	}
-
-	opts.UserWorkloads.ScrapeConfigs = append(opts.UserWorkloads.ScrapeConfigs, hyperResources.ScrapeConfigs...)
-	opts.UserWorkloads.Rules = append(opts.UserWorkloads.Rules, hyperResources.Rules...)
-	opts.UserWorkloads.ServiceMonitors = append(opts.UserWorkloads.ServiceMonitors, hyperResources.ServiceMonitors...)
 	return nil
 }
 
@@ -627,52 +587,61 @@ func (o *OptionsBuilder) isCOOInstalled(managedCluster *clusterv1.ManagedCluster
 	return false
 }
 
-func createWriteRelabelConfigs(clusterName, clusterID string, isHypershiftLocalCluster bool) []cooprometheusv1.RelabelConfig {
+// createWriteRelabelConfigs stamps this cluster's identity on every series sent to the hub.
+// When hcpAware is set, series marked by the HCP scrapeConfigs (see buildHypershiftResources) keep
+// their hosted cluster identity and get this cluster's identity as the management cluster instead.
+// The marker is only trusted when it is exactly "true"; every other series has its identity overwritten.
+func createWriteRelabelConfigs(clusterName, clusterID string, hcpAware bool) []cooprometheusv1.RelabelConfig {
 	ret := []cooprometheusv1.RelabelConfig{}
-	if isHypershiftLocalCluster {
-		// Don't overwrite the clusterID label as some are set to the hosted cluster ID (for hosted etcd and apiserver)
-		// These rules ensure that the correct management cluster labels are set if the clusterID label differs from the current cluster one.
-		// If the clusterID it the current cluster one, nothing is done.
-		var isNotHcpTmpLabel cooprometheusv1.LabelName = "__tmp_is_not_hcp"
+	if hcpAware {
+		var isHcpTmpLabel cooprometheusv1.LabelName = "__tmp_is_hcp"
 		ret = append(ret,
+			// Clear the temporary label so that it can only be set by the next rule.
 			cooprometheusv1.RelabelConfig{
-				SourceLabels: []cooprometheusv1.LabelName{config.ClusterIDMetricLabel},
-				Regex:        "^$", // Is empty
+				Regex:  string(isHcpTmpLabel),
+				Action: "labeldrop",
+			},
+			cooprometheusv1.RelabelConfig{
+				SourceLabels: []cooprometheusv1.LabelName{config.HCPSourceMetricLabel},
+				Regex:        "true",
+				TargetLabel:  string(isHcpTmpLabel),
+				Action:       "replace",
+				Replacement:  ptr.To("true"),
+			},
+			cooprometheusv1.RelabelConfig{
+				SourceLabels: []cooprometheusv1.LabelName{isHcpTmpLabel},
+				Regex:        "^$", // Is not an HCP series
 				TargetLabel:  config.ClusterNameMetricLabel,
 				Action:       "replace",
 				Replacement:  &clusterName,
 			},
 			cooprometheusv1.RelabelConfig{
-				SourceLabels: []cooprometheusv1.LabelName{config.ClusterIDMetricLabel},
-				Regex:        "^$", // Is empty
+				SourceLabels: []cooprometheusv1.LabelName{isHcpTmpLabel},
+				Regex:        "^$", // Is not an HCP series
 				TargetLabel:  config.ClusterIDMetricLabel,
 				Action:       "replace",
 				Replacement:  &clusterID,
 			},
 			cooprometheusv1.RelabelConfig{
-				SourceLabels: []cooprometheusv1.LabelName{config.ClusterIDMetricLabel},
-				Regex:        clusterID,
-				TargetLabel:  string(isNotHcpTmpLabel),
-				Action:       "replace",
-				Replacement:  ptr.To("true"),
-			},
-			cooprometheusv1.RelabelConfig{
-				SourceLabels: []cooprometheusv1.LabelName{isNotHcpTmpLabel},
-				Regex:        "^$", // Is not the current clusterID and is not empty
+				SourceLabels: []cooprometheusv1.LabelName{isHcpTmpLabel},
+				Regex:        "true",
 				TargetLabel:  config.ManagementClusterIDMetricLabel,
 				Action:       "replace",
 				Replacement:  &clusterID,
 			},
 			cooprometheusv1.RelabelConfig{
-				SourceLabels: []cooprometheusv1.LabelName{isNotHcpTmpLabel},
-				Regex:        "^$", // Is not the current clusterID and is not empty
+				SourceLabels: []cooprometheusv1.LabelName{isHcpTmpLabel},
+				Regex:        "true",
 				TargetLabel:  config.ManagementClusterNameMetricLabel,
 				Action:       "replace",
 				Replacement:  &clusterName,
 			},
+			cooprometheusv1.RelabelConfig{
+				Regex:  string(isHcpTmpLabel) + "|" + config.HCPSourceMetricLabel,
+				Action: "labeldrop",
+			},
 		)
 	} else {
-		// If not hypershift hub, enforce the clusterID and Name on all metrics
 		ret = append(ret,
 			cooprometheusv1.RelabelConfig{
 				Replacement: &clusterName,

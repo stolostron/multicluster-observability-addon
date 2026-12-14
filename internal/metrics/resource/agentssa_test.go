@@ -10,6 +10,9 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/resource"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
 )
 
@@ -197,4 +200,14 @@ func TestPrometheusAgentSSAManagedFieldsAnnotationUWL(t *testing.T) {
 	assert.NotEmpty(t, got)
 	assert.Contains(t, got, ".spec.image")
 	assert.NotContains(t, got, ".spec.scrapeConfigNamespaceSelector")
+
+	selector, err := metav1.LabelSelectorAsSelector(result.Spec.ScrapeConfigSelector)
+	require.NoError(t, err)
+	assert.True(t, selector.Matches(labels.Set(config.UserWorkloadPrometheusMatchLabels)))
+	assert.True(t, selector.Matches(labels.Set(config.EtcdHcpUserWorkloadPrometheusMatchLabels)))
+	assert.True(t, selector.Matches(labels.Set(config.ApiserverHcpUserWorkloadPrometheusMatchLabels)))
+	assert.False(t, selector.Matches(labels.Set(config.PlatformPrometheusMatchLabels)))
+	assert.False(t, selector.Matches(labels.Set{
+		addoncfg.ComponentK8sLabelKey: config.UserWorkloadPrometheusMatchLabels[addoncfg.ComponentK8sLabelKey] + config.RawLabelSuffix,
+	}))
 }

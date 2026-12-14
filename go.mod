@@ -9,7 +9,6 @@ require (
 	github.com/openshift/api v0.0.0-20261023091600-9809689a2448
 	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20250626181834-6b13ce208eb8 // release-6.3
 	github.com/openshift/controller-runtime-common v0.0.0-20260428152732-64ee174f5e2e
-	github.com/openshift/hypershift/api v0.0.0-20250704153439-028227b53766
 	github.com/openshift/library-go v0.0.0-20261109153404-875016c9e2f8
 	github.com/operator-framework/api v0.42.0
 	github.com/perses/perses v0.55.0

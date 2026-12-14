@@ -77,7 +77,6 @@ type Collector struct {
 	ScrapeConfigs   []*cooprometheusv1alpha1.ScrapeConfig
 	Rules           []*prometheusv1.PrometheusRule
 	COORules        []*cooprometheusv1.PrometheusRule
-	ServiceMonitors []*prometheusv1.ServiceMonitor // For deploying HCPs service monitor (user workloads)
 }
 
 type UIOptions struct {

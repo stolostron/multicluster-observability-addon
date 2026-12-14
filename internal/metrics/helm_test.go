@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	configv1 "github.com/openshift/api/config/v1"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
@@ -33,6 +32,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -306,8 +306,9 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 				scrapeCfgs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](objects, config.PlatformPrometheusMatchLabels)
 				assert.Len(t, scrapeCfgs, 2)
 				assert.Equal(t, config.PrometheusControllerID, scrapeCfgs[0].Annotations["operator.prometheus.io/controller-id"])
-				assert.NotEmpty(t, agent[0].Spec.ScrapeConfigSelector.MatchLabels)
-				scrapeConfigsSelector := labels.SelectorFromSet(labels.Set(agent[0].Spec.ScrapeConfigSelector.MatchLabels))
+				require.NotNil(t, agent[0].Spec.ScrapeConfigSelector)
+				scrapeConfigsSelector, err := metav1.LabelSelectorAsSelector(agent[0].Spec.ScrapeConfigSelector)
+				require.NoError(t, err)
 				assert.True(t, scrapeConfigsSelector.Matches(labels.Set(scrapeCfgs[0].Labels)))
 				// ensure that recording rules are created
 				recordingRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](objects, config.PlatformPrometheusMatchLabels)
@@ -522,8 +523,9 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 				scrapeCfgs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](objects, config.UserWorkloadPrometheusMatchLabels)
 				assert.Len(t, scrapeCfgs, 2)
 				assert.Equal(t, config.PrometheusControllerID, scrapeCfgs[0].Annotations["operator.prometheus.io/controller-id"])
-				assert.NotEmpty(t, agent[0].Spec.ScrapeConfigSelector.MatchLabels)
-				scrapeConfigsSelector := labels.SelectorFromSet(labels.Set(agent[0].Spec.ScrapeConfigSelector.MatchLabels))
+				require.NotNil(t, agent[0].Spec.ScrapeConfigSelector)
+				scrapeConfigsSelector, err := metav1.LabelSelectorAsSelector(agent[0].Spec.ScrapeConfigSelector)
+				require.NoError(t, err)
 				assert.True(t, scrapeConfigsSelector.Matches(labels.Set(scrapeCfgs[0].Labels)))
 				// ensure that recording rules are created
 				recordingRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](objects, config.UserWorkloadPrometheusMatchLabels)
@@ -949,7 +951,6 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 	assert.NoError(t, clusterv1.Install(scheme))
 	assert.NoError(t, addonapiv1beta1.Install(scheme))
 	assert.NoError(t, workv1.Install(scheme))
-	assert.NoError(t, hyperv1.AddToScheme(scheme))
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -1273,20 +1274,10 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 	assert.NoError(t, prometheusv1.AddToScheme(scheme))
 	assert.NoError(t, cooprometheusv1.AddToScheme(scheme))
 	assert.NoError(t, clusterv1.Install(scheme))
-	assert.NoError(t, hyperv1.AddToScheme(scheme))
 	assert.NoError(t, addonapiv1beta1.Install(scheme))
 	assert.NoError(t, workv1.Install(scheme))
 
-	// installNamespace := "open-cluster-management-addon-observability"
 	hubNamespace := "open-cluster-management-observability"
-
-	// Add user workload resources
-	defaultAgentResources := []client.Object{}
-
-	configReferences := []addonapiv1beta1.ConfigReference{}
-	for _, obj := range defaultAgentResources {
-		configReferences = append(configReferences, newConfigReference(obj))
-	}
 
 	// add a cluster id
 	clusterVersion := &configv1.ClusterVersion{
@@ -1296,10 +1287,8 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 		},
 	}
 
-	defaultAgentResources = append(defaultAgentResources, clusterVersion)
-
-	clientObjects := []client.Object{}
-	clientObjects = append(clientObjects, defaultAgentResources...)
+	clientObjects := []client.Object{clusterVersion}
+	configReferences := []addonapiv1beta1.ConfigReference{}
 
 	// Add hcp scrape configs and rules
 	etcdHcpScrapeConfig := &cooprometheusv1alpha1.ScrapeConfig{
@@ -1370,51 +1359,17 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 	configReferences = append(configReferences, newConfigReference(etcdHcpScrapeConfig), newConfigReference(apiserverHcpScrapeConfig), newConfigReference(etcdHcpRule), newConfigReference(apiserverHcpRule))
 	clientObjects = append(clientObjects, etcdHcpScrapeConfig, apiserverHcpScrapeConfig, etcdHcpRule, apiserverHcpRule)
 
-	// Add hypershift dependencies
-	hostedCluster := &hyperv1.HostedCluster{
-		Name:      "a",
-		Namespace: "clusters",
-		Spec: hyperv1.HostedClusterSpec{
-			ClusterID: "cluster-id-a",
-		},
-	}
-	etcdSM := &prometheusv1.ServiceMonitor{
-		Name:      "etcd",
-		Namespace: "clusters-a",
-		Spec: prometheusv1.ServiceMonitorSpec{
-			Endpoints: []prometheusv1.Endpoint{
-				{
-					Port: "metrics",
-				},
-			},
-		},
-	}
-	apiserverSM := &prometheusv1.ServiceMonitor{
-		Name:      "kube-apiserver",
-		Namespace: "clusters-a",
-		Spec: prometheusv1.ServiceMonitorSpec{
-			Endpoints: []prometheusv1.Endpoint{
-				{
-					Port: "client",
-				},
-			},
-		},
-	}
-	clientObjects = append(clientObjects, hostedCluster, etcdSM, apiserverSM)
-
 	// Add secrets needed for the agent connection to the hub
 	clientObjects = append(clientObjects, newSecret(config.HubCASecretName, hubNamespace))
 	clientObjects = append(clientObjects, newSecret(config.ClientCertSecretName, hubNamespace))
 
-	// Add alermanager secrets
+	// Add alertmanager secrets
 	clientObjects = append(clientObjects, newSecret(config.AlertmanagerAccessorSecretName, hubNamespace))
 
-	// Setup a the local cluster as managed cluster
-	managedCluster := addontesting.NewManagedCluster("cluster-1")
+	// Setup a spoke OpenShift cluster (not local-cluster, no hub-side HostedCluster needed)
+	managedCluster := addontesting.NewManagedCluster("spoke-1")
 	managedCluster.Labels = map[string]string{
 		addoncfg.ManagedClusterLabelClusterID: testClusterID,
-		config.LocalManagedClusterLabel:       "true",
-		config.HypershiftAddonStateLabel:      "available",
 		clusterinfov1beta1.LabelKubeVendor:    string(clusterinfov1beta1.KubeVendorOpenShift),
 		clusterinfov1beta1.OCPVersionMajor:    "5",
 	}
@@ -1472,7 +1427,7 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 	configReferences = append(configReferences, newConfigReference(&promAgents.Items[0]), newConfigReference(&promAgents.Items[1]))
 
 	// Register the addon for the managed cluster
-	managedClusterAddOn := addontesting.NewAddon("test", "cluster-1")
+	managedClusterAddOn := addontesting.NewAddon("test", "spoke-1")
 	managedClusterAddOn.Status.ConfigReferences = []addonapiv1beta1.ConfigReference{}
 	managedClusterAddOn.Status.ConfigReferences = append(managedClusterAddOn.Status.ConfigReferences, configReferences...)
 
@@ -1482,26 +1437,62 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 		WithAgentRegistrationOption(&agent.RegistrationOption{}).
 		WithScheme(scheme).
 		BuildHelmAgentAddon()
-	if err != nil {
-		klog.Fatalf("failed to build agent %v", err)
-	}
+	require.NoError(t, err)
 
 	// Render manifests and return them as k8s runtime objects
 	objects, err := agentAddon.Manifests(t.Context(), managedCluster, managedClusterAddOn)
 	require.NoError(t, err)
 	clientObjs := runtimeToClientObjects(t, objects)
 
-	recordingRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](clientObjs, nil)
-	assert.Len(t, recordingRules, 2)
-	scrapeConfigs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](clientObjs, nil)
-	assert.Len(t, scrapeConfigs, 2)
+	// HCP PrometheusRules are delivered with their original component labels preserved for spoke endpoint-operator discovery.
+	etcdRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](clientObjs, config.EtcdHcpUserWorkloadPrometheusMatchLabels)
+	apiserverRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](clientObjs, config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
+	assert.Len(t, etcdRules, 1)
+	assert.Len(t, apiserverRules, 1)
+
+	// HCP ScrapeConfigs are delivered with federation filter and original component labels preserved,
+	// and must be selected by the UWL PrometheusAgent's ScrapeConfigSelector.
+	etcdSCs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](clientObjs, config.EtcdHcpUserWorkloadPrometheusMatchLabels)
+	apiserverSCs := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.ScrapeConfig](clientObjs, config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
+	require.Len(t, etcdSCs, 1)
+	require.Len(t, apiserverSCs, 1)
+
+	uwlAgents := common.FilterResourcesByLabelSelector[*cooprometheusv1alpha1.PrometheusAgent](clientObjs, config.UserWorkloadPrometheusMatchLabels)
+	require.Len(t, uwlAgents, 1)
+	scSelector, err := metav1.LabelSelectorAsSelector(uwlAgents[0].Spec.ScrapeConfigSelector)
+	require.NoError(t, err)
+	assert.True(t, scSelector.Matches(labels.Set(etcdSCs[0].Labels)))
+	assert.True(t, scSelector.Matches(labels.Set(apiserverSCs[0].Labels)))
+
+	// MCOA no longer generates HCP ServiceMonitors on the hub; endpoint-monitoring-operator manages them on each cluster.
 	serviceMonitors := common.FilterResourcesByLabelSelector[*prometheusv1.ServiceMonitor](clientObjs, nil)
-	assert.Len(t, serviceMonitors, 5) // 2 for hcps, 1 for meta monitoring, 1 for obo-prometheus operator, 1 for endpoint-monitoring-operator
-	// keep only hcps serviceMonitors
-	serviceMonitors = slices.DeleteFunc(serviceMonitors, func(e *prometheusv1.ServiceMonitor) bool { return e.Namespace != "clusters-a" })
-	assert.Len(t, serviceMonitors, 2)
-	assert.Len(t, serviceMonitors[0].Spec.Endpoints, 1)
-	assert.Len(t, serviceMonitors[1].Spec.Endpoints, 1)
+	assert.Len(t, serviceMonitors, 3) // meta monitoring, obo-prometheus operator, endpoint-monitoring-operator
+
+	// Verify endpoint-monitoring-operator ClusterRole grants HyperShift and monitoring.coreos.com permissions.
+	clusterRoles := common.FilterResourcesByLabelSelector[*rbacv1.ClusterRole](clientObjs, map[string]string{
+		addoncfg.ComponentK8sLabelKey: "endpoint-monitoring-operator",
+	})
+	var emoRole *rbacv1.ClusterRole
+	for _, cr := range clusterRoles {
+		if cr.Name == "acm-endpoint-monitoring-operator" {
+			emoRole = cr
+			break
+		}
+	}
+	require.NotNil(t, emoRole, "acm-endpoint-monitoring-operator ClusterRole must exist")
+	var hasHostedClustersRule, hasMonitoringRule bool
+	for _, rule := range emoRole.Rules {
+		if slices.Contains(rule.APIGroups, "hypershift.openshift.io") && slices.Contains(rule.Resources, "hostedclusters") {
+			hasHostedClustersRule = true
+		}
+		if slices.Contains(rule.APIGroups, "monitoring.coreos.com") &&
+			slices.Contains(rule.Resources, "servicemonitors") &&
+			slices.Contains(rule.Resources, "prometheusrules") {
+			hasMonitoringRule = true
+		}
+	}
+	assert.True(t, hasHostedClustersRule, "endpoint-monitoring-operator ClusterRole must allow reading hostedclusters")
+	assert.True(t, hasMonitoringRule, "endpoint-monitoring-operator ClusterRole must allow managing servicemonitors and prometheusrules")
 }
 
 func newAddonDeploymentConfig() *addonapiv1beta1.AddOnDeploymentConfig {
