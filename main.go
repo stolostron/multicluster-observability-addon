@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"time"
 
 	"github.com/ViaQ/logerr/v2/log"
 	"github.com/go-logr/logr"
@@ -127,7 +128,9 @@ func runControllers(ctx context.Context, kubeConfig *rest.Config) error {
 		go func() {
 			<-ctx.Done()
 			logger.Info("shutting down pprof server")
-			if err := srv.Shutdown(context.Background()); err != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutdownCtx); err != nil {
 				logger.Error(err, "failed to shutdown pprof server")
 			}
 		}()
@@ -196,12 +199,12 @@ func runControllers(ctx context.Context, kubeConfig *rest.Config) error {
 		return fmt.Errorf("unable to create resource creator controller: %w", err)
 	}
 
-	if err = defaulthubstack.SetupWithManager(sharedMgr, logger); err != nil {
+	if err = defaulthubstack.SetupWithManager(sharedMgr); err != nil {
 		return fmt.Errorf("unable to create COO hub resource controller: %w", err)
 	}
 
 	go func() {
-		logger.Info("Starting shared controller-runtime manager")
+		logger.Info("starting shared controller-runtime manager")
 		if startErr := sharedMgr.Start(ctx); startErr != nil {
 			logger.Error(startErr, "shared manager exited with error")
 		}

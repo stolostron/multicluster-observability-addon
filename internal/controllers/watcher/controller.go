@@ -50,7 +50,8 @@ type WatcherReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.11.0/pkg/reconcile
 func (r *WatcherReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	r.Log.V(2).Info("reconciliation triggered", "request", req.String())
+	log := ctrl.LoggerFrom(ctx)
+	log.V(2).Info("reconciliation triggered")
 	r.addonManager.Trigger(req.Namespace, req.Name)
 
 	return ctrl.Result{}, nil
@@ -168,7 +169,7 @@ func (r *WatcherReconciler) updateCache(mw *workv1.ManifestWork) {
 
 func (r *WatcherReconciler) enqueueForLocalCluster() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		r.Log.V(2).Info("Enqueue for local cluster event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
+		r.Log.V(2).Info("enqueuing for local cluster event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
 		return []reconcile.Request{
 			{
 				Name:      addoncfg.Name,
@@ -180,7 +181,7 @@ func (r *WatcherReconciler) enqueueForLocalCluster() handler.EventHandler {
 
 func (r *WatcherReconciler) enqueueForAllManagedClusters() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		r.Log.V(2).Info("Enqueue for all managed clusters", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
+		r.Log.V(2).Info("enqueuing for all managed clusters", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
 
 		mwList := &workv1.ManifestWorkList{}
 		if err := r.List(ctx, mwList, client.MatchingLabels{addoncfg.LabelOCMAddonName: addoncfg.Name}); err != nil {
@@ -213,7 +214,7 @@ func (r *WatcherReconciler) enqueueForConfigResource() handler.EventHandler {
 		}
 
 		rqs := make([]reconcile.Request, 0, len(namespaces))
-		r.Log.V(2).Info("Enqueue for config resource event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace(), "clustersCount", len(namespaces))
+		r.Log.V(2).Info("enqueuing for config resource event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace(), "clustersCount", len(namespaces))
 
 		for _, ns := range namespaces {
 			rqs = append(rqs,

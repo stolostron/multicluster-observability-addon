@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
@@ -28,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	addonv1beta1 "open-cluster-management.io/api/addon/v1beta1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -186,7 +186,6 @@ func TestReconcile_AODCNotFound(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client: fakeClient,
-		Log:    logr.Discard(),
 		Scheme: scheme,
 	}
 
@@ -212,7 +211,6 @@ func TestReconcile_DynamicWatchesPendingRequeues(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client: fakeClient,
-		Log:    logr.Discard(),
 		Scheme: scheme,
 		// watchedGVKs is empty and mapper is nil -> registration incomplete for required Perses resources
 	}
@@ -232,7 +230,6 @@ func TestReconcile_EmptyOptions(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client: fakeClient,
-		Log:    logr.Discard(),
 		Scheme: scheme,
 		// watchedGVKs is intentionally empty to ensure disabled features do not cause 30s requeue
 	}
@@ -269,7 +266,6 @@ func TestReconcile_COOSubscriptionWrongChannel(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         logr.Discard(),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
@@ -296,7 +292,6 @@ func TestReconcile_RightSizingInstallsCOOOnHub(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         logr.Discard(),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
@@ -430,15 +425,15 @@ func testPrunedDashboardApply(t *testing.T, fields []string) {
 		}).Build()
 
 	var logs []string
+	ctx := ctrl.LoggerInto(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}))
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
 
 	for range 2 {
-		result, err := r.Reconcile(t.Context(), reconcile.Request{})
+		result, err := r.Reconcile(ctx, reconcile.Request{})
 		require.NoError(t, err)
 		assert.Equal(t, 10*time.Second, result.RequeueAfter)
 	}
@@ -446,7 +441,7 @@ func testPrunedDashboardApply(t *testing.T, fields []string) {
 	assert.Equal(t, 1, countLogs(logs, "waiting for Perses API"), "only the first wait logs at the default verbosity")
 
 	prune = false
-	result, err := r.Reconcile(t.Context(), reconcile.Request{})
+	result, err := r.Reconcile(ctx, reconcile.Request{})
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 	assert.Equal(t, 1, countLogs(logs, "finished waiting for Perses API"))
@@ -744,13 +739,13 @@ func TestReconcile_PersesWaitStillReconcilesOtherResources(t *testing.T) {
 			}
 
 			var logs []string
+			ctx := ctrl.LoggerInto(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}))
 			r := &DefaultHubStackReconciler{
 				Client:      c,
-				Log:         funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}),
 				Scheme:      scheme,
 				watchedGVKs: allGVKsRegistered(),
 			}
-			result, err := r.Reconcile(t.Context(), reconcile.Request{})
+			result, err := r.Reconcile(ctx, reconcile.Request{})
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				require.NotErrorIs(t, err, cooresource.ErrPersesAPINotReady)
@@ -815,7 +810,7 @@ func TestReconcile_PrunedDashboardStillReconcilesOtherResources(t *testing.T) {
 				return nil
 			},
 		}).Build()
-	r := &DefaultHubStackReconciler{Client: c, Log: logr.Discard(), Scheme: scheme, watchedGVKs: allGVKsRegistered()}
+	r := &DefaultHubStackReconciler{Client: c, Scheme: scheme, watchedGVKs: allGVKsRegistered()}
 
 	result, err := r.Reconcile(t.Context(), reconcile.Request{})
 	require.NoError(t, err)
@@ -844,14 +839,14 @@ func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 		WithObjects(aodc, persesDashboardCRDWithoutWebhook(), persesDatasourceCRD()).Build()
 
 	var logs []string
+	ctx := ctrl.LoggerInto(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}))
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{}),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
 
-	result, err := r.Reconcile(t.Context(), reconcile.Request{})
+	result, err := r.Reconcile(ctx, reconcile.Request{})
 	require.NoError(t, err)
 	assert.Equal(t, 10*time.Second, result.RequeueAfter)
 	assert.Equal(t, 1, countLogs(logs, "waiting for Perses API"))
@@ -867,7 +862,7 @@ func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 	}
 	require.NoError(t, fakeClient.Update(t.Context(), aodc))
 
-	result, err = r.Reconcile(t.Context(), reconcile.Request{})
+	result, err = r.Reconcile(ctx, reconcile.Request{})
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 	assert.Equal(t, 1, countLogs(logs, "stopped waiting for Perses API"))
@@ -876,18 +871,17 @@ func TestReconcile_PersesWaitStopsWhenNoFeatureUsesPerses(t *testing.T) {
 
 func TestPersesWaitLogging(t *testing.T) {
 	var logs []string
-	r := &DefaultHubStackReconciler{
-		Log: funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}),
-	}
+	testLogger := funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1})
+	r := &DefaultHubStackReconciler{}
 
-	r.endPersesWait(true)  // no wait yet: silent
-	r.logPersesWait("a")   // the wait starts
-	r.logPersesWait("a")   // same reason: V(1)
-	r.logPersesWait("b")   // the reason changes
-	r.endPersesWait(true)  // the API is ready
-	r.endPersesWait(true)  // already ended: silent
-	r.logPersesWait("b")   // a new wait starts
-	r.endPersesWait(false) // no enabled feature uses Perses any more
+	r.endPersesWait(testLogger, true)  // no wait yet: silent
+	r.logPersesWait(testLogger, "a")   // the wait starts
+	r.logPersesWait(testLogger, "a")   // same reason: V(1)
+	r.logPersesWait(testLogger, "b")   // the reason changes
+	r.endPersesWait(testLogger, true)  // the API is ready
+	r.endPersesWait(testLogger, true)  // already ended: silent
+	r.logPersesWait(testLogger, "b")   // a new wait starts
+	r.endPersesWait(testLogger, false) // no enabled feature uses Perses any more
 
 	assert.Equal(t, []string{
 		`"level"=0 "msg"="waiting for Perses API" "reason"="a"`,
@@ -915,7 +909,6 @@ func TestReconcile_IncidentDetectionInstallsCOOOnHub(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         logr.Discard(),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
@@ -962,7 +955,6 @@ func TestReconcile_BuildOptionsError_ReturnsTerminalError(t *testing.T) {
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         logr.Discard(),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
@@ -986,7 +978,6 @@ func TestReconcile_InvalidSubscriptionChannel_ReturnsTerminalError(t *testing.T)
 
 	r := &DefaultHubStackReconciler{
 		Client:      fakeClient,
-		Log:         logr.Discard(),
 		Scheme:      scheme,
 		watchedGVKs: allGVKsRegistered(),
 	}
