@@ -3,6 +3,15 @@ kind: Namespace
 metadata:
   name: open-cluster-management-observability
 ---
+apiVersion: operator.open-cluster-management.io/v1
+kind: MultiClusterHub
+metadata:
+  name: multiclusterhub
+  namespace: open-cluster-management-observability
+spec:
+  networkPolicies:
+    enabled: true
+---
 apiVersion: v1
 kind: Namespace
 metadata:

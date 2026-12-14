@@ -12,6 +12,7 @@ import (
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
 	uiplugin "github.com/rhobs/observability-operator/pkg/apis/uiplugin/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
+	"github.com/stolostron/multicluster-observability-addon/internal/addon/common"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	mconfig "github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
 	"open-cluster-management.io/addon-framework/pkg/addonfactory"
@@ -29,6 +31,7 @@ import (
 	fakeaddon "open-cluster-management.io/api/client/addon/clientset/versioned/fake"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	workv1 "open-cluster-management.io/api/work/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -423,4 +426,102 @@ func TestRSOnlyNonOpenShiftRendersEndpointOperatorForHealthProbe(t *testing.T) {
 		}
 	}
 	require.True(t, foundEndpointOperator, "the endpoint operator deployment must supply health feedback")
+}
+
+func TestGetValuesFunc_NetworkPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		mch                 *unstructured.Unstructured
+		expectNetworkPolicy bool
+	}{
+		{
+			name: "MCH with networkPolicies enabled true renders NetworkPolicy",
+			mch: func() *unstructured.Unstructured {
+				mch := common.NewMultiClusterHub()
+				mch.SetName("multiclusterhub")
+				mch.SetNamespace("open-cluster-management")
+				require.NoError(t, unstructured.SetNestedField(mch.Object, true, "spec", "networkPolicies", "enabled"))
+				return mch
+			}(),
+			expectNetworkPolicy: true,
+		},
+		{
+			name: "MCH with networkPolicies enabled false renders no NetworkPolicy",
+			mch: func() *unstructured.Unstructured {
+				mch := common.NewMultiClusterHub()
+				mch.SetName("multiclusterhub")
+				mch.SetNamespace("open-cluster-management")
+				require.NoError(t, unstructured.SetNestedField(mch.Object, false, "spec", "networkPolicies", "enabled"))
+				return mch
+			}(),
+			expectNetworkPolicy: false,
+		},
+		{
+			name:                "No MCH renders no NetworkPolicy",
+			mch:                 nil,
+			expectNetworkPolicy: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			managedCluster := addontesting.NewManagedCluster("cluster-1")
+			managedCluster.Labels = map[string]string{"vendor": "GKE"}
+
+			managedClusterAddOn := addontesting.NewAddon("test", "cluster-1")
+			managedClusterAddOn.Status.ConfigReferences = []addonapiv1beta1.ConfigReference{{
+				Group:    "addon.open-cluster-management.io",
+				Resource: "addondeploymentconfigs",
+				DesiredConfig: &addonapiv1beta1.ConfigSpecHash{
+					Name:      "multicluster-observability-addon",
+					Namespace: "open-cluster-management-observability",
+				},
+			}}
+
+			addOnDeploymentConfig := &addonapiv1beta1.AddOnDeploymentConfig{
+				Name:      "multicluster-observability-addon",
+				Namespace: "open-cluster-management-observability",
+				Spec: addonapiv1beta1.AddOnDeploymentConfigSpec{
+					CustomizedVariables: []addonapiv1beta1.CustomizedVariable{
+						{Name: addon.KeyRightSizingDelegated, Value: "true"},
+						{Name: addon.KeyPlatformNamespaceRightSizing, Value: "enabled"},
+						{Name: addon.KeyPlatformVirtualizationRightSizing, Value: "enabled"},
+					},
+				},
+			}
+
+			objs := []client.Object{addOnDeploymentConfig, newImagesConfigMap(), newClusterVersion()}
+			if tc.mch != nil {
+				objs = append(objs, tc.mch)
+			}
+
+			fakeKubeClient := fake.NewClientBuilder().
+				WithScheme(scheme.Scheme).
+				WithObjects(objs...).
+				Build()
+
+			agentAddon, err := addonfactory.NewAgentAddonFactory(addoncfg.Name, addon.FS, addoncfg.McoaChartDir).
+				WithGetValuesFuncs(GetValuesFunc(t.Context(), fakeKubeClient, newTestGetter(addOnDeploymentConfig), logr.Discard())).
+				WithAgentRegistrationOption(&agent.RegistrationOption{}).
+				WithScheme(scheme.Scheme).
+				BuildHelmAgentAddon()
+			require.NoError(t, err)
+
+			objects, err := agentAddon.Manifests(t.Context(), managedCluster, managedClusterAddOn)
+			require.NoError(t, err)
+
+			var netPolicies []string
+			for _, obj := range objects {
+				if obj.GetObjectKind().GroupVersionKind().Kind == "NetworkPolicy" {
+					if metaObj, ok := obj.(metav1.Object); ok {
+						netPolicies = append(netPolicies, metaObj.GetName())
+					}
+				}
+			}
+
+			if tc.expectNetworkPolicy {
+				require.Contains(t, netPolicies, "endpoint-monitoring-operator")
+			} else {
+				require.Empty(t, netPolicies)
+			}
+		})
+	}
 }

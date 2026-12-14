@@ -9,19 +9,47 @@ spec:
     matchLabels:
       app.kubernetes.io/component: endpoint-monitoring-operator
       app.kubernetes.io/part-of: multicluster-observability-addon
-      app.kubernetes.io/managed-by: multicluster-observability-addon
   policyTypes:
     - Ingress
     - Egress
+  {{- if .Values.isOpenShiftVendor }}
   ingress:
-    - ports:
-        {{- if .Values.isOpenShiftVendor }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              openshift.io/cluster-monitoring: "true"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
         - port: 8443
           protocol: TCP
-        {{- else }}
+  {{- else if .Values.deployNonOCPStack }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/part-of: multicluster-observability-addon
+      ports:
         - port: 8080
           protocol: TCP
-        {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
   egress:
-    - {}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+    - ports:
+        {{- range (.Values.networkPolicy).endpointOpEgressPorts | default (list 443 6443) }}
+        - port: {{ . | int }}
+          protocol: TCP
+        {{- end }}
 {{- end }}

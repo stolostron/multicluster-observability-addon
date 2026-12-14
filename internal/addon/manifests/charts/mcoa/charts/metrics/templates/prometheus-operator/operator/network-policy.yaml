@@ -8,26 +8,47 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/component: {{ .Values.prometheusOperator.component }}
+      app.kubernetes.io/name: {{ .Values.prometheusOperator.appName }}
       app.kubernetes.io/part-of: multicluster-observability-addon
   policyTypes:
     - Ingress
     - Egress
   ingress: 
     - from:
-      - namespaceSelector:
-          matchLabels:
-            openshift.io/cluster-monitoring: "true"
-        podSelector:
-          matchLabels:
-            app.kubernetes.io/name: prometheus
+        {{- if .Values.deployNonOCPStack }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/part-of: multicluster-observability-addon
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              openshift.io/cluster-monitoring: "true"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+        {{- end }}
       ports:
         {{- if .Values.deployNonOCPStack }}
         - port: 8080
           protocol: TCP
         {{- else }}
-        - port: 9092  # or 8443
+        - port: {{ .Values.prometheusOperator.rbacProxyPort | int }}
           protocol: TCP
         {{- end }}
   egress:
-    - {}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+    - ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
 {{- end }}

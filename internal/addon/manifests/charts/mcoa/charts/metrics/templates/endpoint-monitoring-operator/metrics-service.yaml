@@ -1,19 +1,26 @@
-{{- if .Values.isOpenShiftVendor }}
+{{- if or .Values.isOpenShiftVendor .Values.deployNonOCPStack }}
 apiVersion: v1
 kind: Service
 metadata:
   name: endpoint-monitoring-operator-metrics
   namespace: {{ .Release.Namespace }}
+  {{- if .Values.isOpenShiftVendor }}
   annotations:
     service.beta.openshift.io/serving-cert-secret-name: endpoint-monitoring-operator-tls
+  {{- end }}
   labels:
     app.kubernetes.io/component: endpoint-monitoring-operator
     {{- include "metricshelm.labels" . | nindent 4 }}
 spec:
   ports:
   - name: metrics
+    {{- if .Values.isOpenShiftVendor }}
     port: 8443
     targetPort: metrics
+    {{- else }}
+    port: 8080
+    targetPort: metrics
+    {{- end }}
   selector:
     app: metrics
     app.kubernetes.io/component: endpoint-monitoring-operator

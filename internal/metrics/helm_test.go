@@ -28,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	meta "k8s.io/apimachinery/pkg/api/meta"
@@ -681,7 +682,7 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 				verifyClusterScopedResourcesPrefix(t, objects)
 
 				// ensure that the number of objects is correct (no ocm-tls-profile ConfigMap on non-OCP)
-				expectedCount := 74
+				expectedCount := 76
 				if len(objects) != expectedCount {
 					t.Fatalf("expected %d objects, but got %d:\n%s", expectedCount, len(objects), formatObjects(objects))
 				}
@@ -802,7 +803,7 @@ func TestHelmBuild_Metrics_All(t *testing.T) {
 				assert.Equal(t, "metrics", ns[0].Labels["app"])
 
 				// ensure that the number of objects is correct (no ocm-tls-profile ConfigMap on non-OCP)
-				expectedCount := 74
+				expectedCount := 76
 				if len(objects) != expectedCount {
 					t.Fatalf("expected %d objects, but got %d:\n%s", expectedCount, len(objects), formatObjects(objects))
 				}
@@ -1531,7 +1532,7 @@ func newSecret(name, ns string) *corev1.Secret {
 	}
 }
 
-func fakeGetValues(k8s client.Client, platformMetrics, userWorkloadMetrics bool, installNs string, resReqs []addonapiv1beta1.ContainerResourceRequirements, registries []addonapiv1beta1.ImageMirror, nodeExporterOpts addon.NodeExporterOptions, alertsEnabled bool, proxyConfig *addon.ProxyConfig) addonfactory.GetValuesFunc {
+func fakeGetValues(k8s client.Client, platformMetrics, userWorkloadMetrics bool, installNs string, resReqs []addonapiv1beta1.ContainerResourceRequirements, registries []addonapiv1beta1.ImageMirror, nodeExporterOpts addon.NodeExporterOptions, alertsEnabled bool, proxyConfig *addon.ProxyConfig, networkPoliciesEnabled ...bool) addonfactory.GetValuesFunc {
 	return func(
 		cluster *clusterv1.ManagedCluster,
 		mcAddon *addonapiv1beta1.ManagedClusterAddOn,
@@ -1583,7 +1584,15 @@ func fakeGetValues(k8s client.Client, platformMetrics, userWorkloadMetrics bool,
 			return nil, err
 		}
 
-		return addonfactory.JsonStructToValues(helmValues)
+		vals, err := addonfactory.JsonStructToValues(helmValues)
+		if err != nil {
+			return nil, err
+		}
+		if len(networkPoliciesEnabled) > 0 && networkPoliciesEnabled[0] {
+			vals["global"] = map[string]any{"networkPoliciesEnabled": true}
+		}
+
+		return vals, nil
 	}
 }
 
@@ -1819,4 +1828,308 @@ func findContainerPortByName(ports []corev1.ContainerPort, name string) *corev1.
 		}
 	}
 	return nil
+}
+
+func renderMetricsAddon(t *testing.T, isOCP, platformMetrics, userMetrics, npEnabled bool, proxyConfig *addon.ProxyConfig) []client.Object {
+	t.Helper()
+	t.Setenv("UNIT_TEST", "true")
+	hubNamespace := "open-cluster-management-observability"
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, kubescheme.AddToScheme(scheme))
+	require.NoError(t, monitoringv1alpha1.AddToScheme(scheme))
+	require.NoError(t, cooprometheusv1.AddToScheme(scheme))
+	require.NoError(t, cooprometheusv1alpha1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme))
+	require.NoError(t, addonapiv1beta1.Install(scheme))
+	require.NoError(t, workv1.Install(scheme))
+	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
+	require.NoError(t, hyperv1.AddToScheme(scheme))
+	require.NoError(t, configv1.Install(scheme))
+	require.NoError(t, prometheusv1.AddToScheme(scheme))
+	require.NoError(t, clusterinfov1beta1.AddToScheme(scheme))
+
+	clientObjects := []client.Object{
+		&corev1.Namespace{Name: hubNamespace},
+		&configv1.ClusterVersion{
+			Name: "version",
+			Spec: configv1.ClusterVersionSpec{
+				ClusterID: configv1.ClusterID(testClusterID),
+			},
+		},
+		newSecret(config.HubCASecretName, hubNamespace),
+		newSecret(config.ClientCertSecretName, hubNamespace),
+		newSecret(config.AlertmanagerAccessorSecretName, hubNamespace),
+		newCMOA(),
+		newManifestWork("cluster-1"),
+		&corev1.ConfigMap{
+			Name:      config.ImagesConfigMapObjKey.Name,
+			Namespace: config.ImagesConfigMapObjKey.Namespace,
+			Data: map[string]string{
+				"obo_prometheus_rhel9_operator": "quay.io/prometheus/obo-operator",
+				"prometheus_config_reloader":    "quay.io/prometheus/config-reloader",
+				"kube_rbac_proxy":               "quay.io/kube/rbac-proxy",
+				"kube_state_metrics":            "quay.io/kube/kube-state-metrics",
+				"node_exporter":                 "quay.io/kube/node-exporter",
+				"prometheus":                    "quay.io/prometheus/prometheus",
+				"endpoint_monitoring_operator":  "quay.io/stolostron/endpoint-monitoring-operator",
+			},
+		},
+	}
+
+	managedCluster := addontesting.NewManagedCluster("cluster-1")
+	managedCluster.Labels = map[string]string{
+		addoncfg.ManagedClusterLabelClusterID: testClusterID,
+	}
+	if isOCP {
+		managedCluster.Labels[clusterinfov1beta1.LabelKubeVendor] = string(clusterinfov1beta1.KubeVendorOpenShift)
+		managedCluster.Labels[clusterinfov1beta1.OCPVersionMajor] = "5"
+	}
+	clientObjects = append(clientObjects, managedCluster)
+
+	aodc := newAddonDeploymentConfig()
+	clientObjects = append(clientObjects, aodc)
+
+	client := fakeclient.NewClientBuilder().
+		WithInterceptorFuncs(ensureGVKIsSet(scheme)).
+		WithScheme(scheme).
+		WithObjects(clientObjects...).
+		Build()
+
+	getter := mockAODCGetter{aodc}
+	addonConfigValuesFn := addonfactory.GetAddOnDeploymentConfigValues(
+		getter,
+		addonfactory.ToAddOnCustomizedVariableValues,
+		addonfactory.ToAddOnResourceRequirementsValues,
+	)
+
+	addonOpts := newAddonOptions(true, true)
+	defaultStack := internalres.DefaultStackResources{
+		Client:             client,
+		CMAO:               newCMOA(),
+		AddonOptions:       addonOpts,
+		Logger:             klog.Background(),
+		KubeRBACProxyImage: "quay.io/kube/rbac-proxy",
+		PrometheusImage:    "quay.io/prometheus/prometheus",
+	}
+	dc, err := defaultStack.Reconcile(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, common.EnsureAddonConfig(t.Context(), klog.Background(), client, dc))
+
+	promAgents := cooprometheusv1alpha1.PrometheusAgentList{}
+	require.NoError(t, client.List(t.Context(), &promAgents))
+
+	var configReferences []addonapiv1beta1.ConfigReference
+	configReferences = append(configReferences, newConfigReference(aodc))
+	for i := range promAgents.Items {
+		configReferences = append(configReferences, newConfigReference(&promAgents.Items[i]))
+	}
+
+	managedClusterAddOn := addontesting.NewAddon("test", "cluster-1")
+	managedClusterAddOn.Status.ConfigReferences = configReferences
+
+	agentAddon, err := addonfactory.NewAgentAddonFactory(addoncfg.Name, addon.FS, addoncfg.MetricsChartDir).
+		WithGetValuesFuncs(addonConfigValuesFn, fakeGetValues(client, platformMetrics, userMetrics, "", nil, nil, addon.NodeExporterOptions{}, false, proxyConfig, npEnabled)).
+		WithAgentRegistrationOption(&agent.RegistrationOption{}).
+		WithScheme(scheme).
+		BuildHelmAgentAddon()
+	require.NoError(t, err)
+
+	objects, err := agentAddon.Manifests(t.Context(), managedCluster, managedClusterAddOn)
+	require.NoError(t, err)
+
+	return runtimeToClientObjects(t, objects)
+}
+
+func TestHelmBuild_Metrics_NetworkPolicies(t *testing.T) {
+	t.Run("NetworkPolicies disabled", func(t *testing.T) {
+		objects := renderMetricsAddon(t, true, true, false, false, nil)
+		netPols := common.FilterResourcesByLabelSelector[*networkingv1.NetworkPolicy](objects, nil)
+		assert.Empty(t, netPols, "0 NetworkPolicy resources rendered when disabled")
+	})
+
+	t.Run("OCP with platform metrics", func(t *testing.T) {
+		objects := renderMetricsAddon(t, true, true, false, true, nil)
+		netPols := common.FilterResourcesByLabelSelector[*networkingv1.NetworkPolicy](objects, nil)
+		require.Len(t, netPols, 3, "Exactly 3 NetworkPolicy objects rendered on OCP")
+
+		netPolMap := make(map[string]*networkingv1.NetworkPolicy)
+		for _, np := range netPols {
+			netPolMap[np.GetName()] = np
+		}
+
+		emoNP, ok := netPolMap["endpoint-monitoring-operator"]
+		require.True(t, ok, "endpoint-monitoring-operator NetworkPolicy rendered")
+		poNP, ok := netPolMap["prometheus-operator"]
+		require.True(t, ok, "prometheus-operator NetworkPolicy rendered")
+		agentNP, ok := netPolMap["platform-metrics-collector"]
+		require.True(t, ok, "platform-metrics-collector NetworkPolicy rendered")
+
+		// PodSelector verification against actual rendered Deployments
+		deployments := common.FilterResourcesByLabelSelector[*appsv1.Deployment](objects, nil)
+		depMap := make(map[string]*appsv1.Deployment)
+		for _, dep := range deployments {
+			depMap[dep.GetName()] = dep
+		}
+
+		emoDep, ok := depMap["endpoint-monitoring-operator"]
+		require.True(t, ok)
+		for k, v := range emoNP.Spec.PodSelector.MatchLabels {
+			assert.Equal(t, emoDep.Spec.Template.Labels[k], v, "EMO pod selector %s must match deployment", k)
+		}
+
+		poDep, ok := depMap["prometheus-operator"]
+		require.True(t, ok)
+		for k, v := range poNP.Spec.PodSelector.MatchLabels {
+			assert.Equal(t, poDep.Spec.Template.Labels[k], v, "PO pod selector %s must match deployment", k)
+		}
+
+		assert.Equal(t, "platform-metrics-collector", agentNP.Spec.PodSelector.MatchLabels["app.kubernetes.io/instance"])
+		assert.Equal(t, "prometheus-agent", agentNP.Spec.PodSelector.MatchLabels["app.kubernetes.io/name"])
+		assert.Equal(t, "multicluster-observability-addon", agentNP.Spec.PodSelector.MatchLabels["app.kubernetes.io/part-of"])
+
+		// Ingress assertions: All 3 have explicit non-empty From peers with namespaceSelector {openshift.io/cluster-monitoring: "true"} + podSelector {app.kubernetes.io/name: prometheus}
+		for _, np := range []*networkingv1.NetworkPolicy{emoNP, poNP, agentNP} {
+			require.NotEmpty(t, np.Spec.Ingress, "Ingress must not be empty for %s", np.GetName())
+			require.NotEmpty(t, np.Spec.Ingress[0].From, "Ingress From must not be empty for %s", np.GetName())
+			peer := np.Spec.Ingress[0].From[0]
+			require.NotNil(t, peer.NamespaceSelector)
+			assert.Equal(t, "true", peer.NamespaceSelector.MatchLabels["openshift.io/cluster-monitoring"])
+			require.NotNil(t, peer.PodSelector)
+			assert.Equal(t, "prometheus", peer.PodSelector.MatchLabels["app.kubernetes.io/name"])
+		}
+
+		// Exact integer ports
+		require.Len(t, emoNP.Spec.Ingress[0].Ports, 1)
+		assert.Equal(t, int32(8443), emoNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+
+		require.Len(t, poNP.Spec.Ingress[0].Ports, 1)
+		assert.Equal(t, int32(9092), poNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+
+		require.Len(t, agentNP.Spec.Ingress[0].Ports, 1)
+		assert.Equal(t, int32(9092), agentNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+		for _, p := range agentNP.Spec.Ingress[0].Ports {
+			assert.NotEqual(t, int32(9091), p.Port.IntVal, "9091 must be absent from agent ingress")
+		}
+
+		// Egress assertions: No empty catch-all, DNS (53, 5353 UDP+TCP), API server (443, 6443), agent federation (9091)
+		for _, np := range []*networkingv1.NetworkPolicy{emoNP, poNP, agentNP} {
+			for _, eg := range np.Spec.Egress {
+				assert.False(t, len(eg.Ports) == 0 && len(eg.To) == 0, "No policy contains an empty catch-all egress rule: %s", np.GetName())
+			}
+		}
+
+		// Agent federation egress check
+		foundFederation := false
+		for _, eg := range agentNP.Spec.Egress {
+			for _, p := range eg.Ports {
+				if p.Port != nil && p.Port.IntVal == 9091 {
+					foundFederation = true
+					require.NotEmpty(t, eg.To)
+					require.NotNil(t, eg.To[0].NamespaceSelector)
+					assert.Equal(t, "true", eg.To[0].NamespaceSelector.MatchLabels["openshift.io/cluster-monitoring"])
+				}
+			}
+		}
+		assert.True(t, foundFederation, "Agent egress must allow port 9091 federation")
+	})
+
+	t.Run("Non-OCP with platform metrics", func(t *testing.T) {
+		objects := renderMetricsAddon(t, false, true, false, true, nil)
+		netPols := common.FilterResourcesByLabelSelector[*networkingv1.NetworkPolicy](objects, nil)
+		require.Len(t, netPols, 3, "Exactly 3 NetworkPolicy objects rendered on non-OCP")
+
+		netPolMap := make(map[string]*networkingv1.NetworkPolicy)
+		for _, np := range netPols {
+			netPolMap[np.GetName()] = np
+		}
+		emoNP := netPolMap["endpoint-monitoring-operator"]
+		poNP := netPolMap["prometheus-operator"]
+		agentNP := netPolMap["platform-metrics-collector"]
+		require.NotNil(t, emoNP)
+		require.NotNil(t, poNP)
+		require.NotNil(t, agentNP)
+
+		for _, np := range []*networkingv1.NetworkPolicy{emoNP, poNP, agentNP} {
+			require.NotEmpty(t, np.Spec.Ingress)
+			require.NotEmpty(t, np.Spec.Ingress[0].From)
+			peer := np.Spec.Ingress[0].From[0]
+			assert.Nil(t, peer.NamespaceSelector, "NamespaceSelector must be nil for same-namespace restriction: %s", np.GetName())
+			require.NotNil(t, peer.PodSelector)
+			assert.Equal(t, "prometheus", peer.PodSelector.MatchLabels["app.kubernetes.io/name"])
+			assert.Equal(t, "multicluster-observability-addon", peer.PodSelector.MatchLabels["app.kubernetes.io/part-of"])
+		}
+
+		// Ports: 8080 (EMO), 8080 (prometheus-operator), 9090 (platform-agent)
+		assert.Equal(t, int32(8080), emoNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+		assert.Equal(t, int32(8080), poNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+		assert.Equal(t, int32(9090), agentNP.Spec.Ingress[0].Ports[0].Port.IntVal)
+
+		// Verify Services and ServiceMonitors
+		services := common.FilterResourcesByLabelSelector[*corev1.Service](objects, nil)
+		svcMap := make(map[string]*corev1.Service)
+		for _, s := range services {
+			svcMap[s.GetName()] = s
+		}
+		emoSvc := svcMap["endpoint-monitoring-operator-metrics"]
+		require.NotNil(t, emoSvc)
+		assert.Equal(t, int32(8080), emoSvc.Spec.Ports[0].Port)
+
+		agentSvc := svcMap["platform-metrics-collector"]
+		require.NotNil(t, agentSvc)
+		assert.Equal(t, int32(9090), agentSvc.Spec.Ports[0].Port)
+		assert.Equal(t, "web", agentSvc.Spec.Ports[0].TargetPort.StrVal)
+
+		smList := common.FilterResourcesByLabelSelector[*cooprometheusv1.ServiceMonitor](objects, nil)
+		smMap := make(map[string]*cooprometheusv1.ServiceMonitor)
+		for _, sm := range smList {
+			smMap[sm.GetName()] = sm
+		}
+		emoSM := smMap["endpoint-monitoring-operator-metrics"]
+		require.NotNil(t, emoSM)
+		require.NotEmpty(t, emoSM.Spec.Endpoints)
+		assert.Equal(t, cooprometheusv1.Scheme("http"), *emoSM.Spec.Endpoints[0].Scheme)
+	})
+
+	t.Run("Non-OCP without metrics (RS-only)", func(t *testing.T) {
+		objects := renderMetricsAddon(t, false, false, false, true, nil)
+		netPols := common.FilterResourcesByLabelSelector[*networkingv1.NetworkPolicy](objects, nil)
+		require.Len(t, netPols, 1, "Only endpoint-monitoring-operator NetworkPolicy is rendered")
+		assert.Equal(t, "endpoint-monitoring-operator", netPols[0].GetName())
+		assert.Empty(t, netPols[0].Spec.Ingress, "Spec.Ingress is empty ([]), denying all inbound traffic on port 8080")
+	})
+
+	t.Run("Proxy / Custom Hub Port", func(t *testing.T) {
+		proxyU, err := url.Parse("https://proxy.example.com:8443")
+		require.NoError(t, err)
+		objects := renderMetricsAddon(t, true, true, false, true, &addon.ProxyConfig{
+			HTTPSProxy: proxyU,
+		})
+		netPols := common.FilterResourcesByLabelSelector[*networkingv1.NetworkPolicy](objects, nil)
+		netPolMap := make(map[string]*networkingv1.NetworkPolicy)
+		for _, np := range netPols {
+			netPolMap[np.GetName()] = np
+		}
+
+		assertHasPort := func(np *networkingv1.NetworkPolicy, port int32) bool {
+			for _, eg := range np.Spec.Egress {
+				for _, p := range eg.Ports {
+					if p.Port != nil && p.Port.IntVal == port {
+						return true
+					}
+				}
+			}
+			return false
+		}
+
+		agentNP := netPolMap["platform-metrics-collector"]
+		require.NotNil(t, agentNP)
+		assert.True(t, assertHasPort(agentNP, 8443), "agent egress must include port 8443")
+		assert.True(t, assertHasPort(agentNP, 443), "agent egress must include port 443")
+
+		emoNP := netPolMap["endpoint-monitoring-operator"]
+		require.NotNil(t, emoNP)
+		assert.True(t, assertHasPort(emoNP, 8443), "EMO egress must include port 8443")
+		assert.True(t, assertHasPort(emoNP, 443), "EMO egress must include port 443")
+	})
 }

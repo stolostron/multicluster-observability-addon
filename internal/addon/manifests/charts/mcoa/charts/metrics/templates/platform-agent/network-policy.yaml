@@ -7,17 +7,62 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/component: {{ .Values.platform.component }}
+      app.kubernetes.io/instance: {{ .Values.platform.appName }}
+      app.kubernetes.io/name: prometheus-agent
       app.kubernetes.io/part-of: multicluster-observability-addon
   policyTypes:
     - Ingress
     - Egress
   ingress:
-    - ports: 
-        - port: 9092 # metrics
-          protocol: TCP   
-        - port: 9091 # federate metrics
+    - from:
+        {{- if .Values.deployNonOCPStack }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/part-of: multicluster-observability-addon
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              openshift.io/cluster-monitoring: "true"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+        {{- end }}
+      ports:
+        {{- if .Values.deployNonOCPStack }}
+        - port: 9090
           protocol: TCP
-  egress: # allow all egress
-    - {}
+        {{- else }}
+        - port: {{ .Values.platform.rbacProxyPort | int }}
+          protocol: TCP
+        {{- end }}
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+    - ports:
+        {{- range (.Values.networkPolicy).platformAgentEgressPorts | default (list 443 6443) }}
+        - port: {{ . | int }}
+          protocol: TCP
+        {{- end }}
+    - to:
+        {{- if .Values.deployNonOCPStack }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/part-of: multicluster-observability-addon
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              openshift.io/cluster-monitoring: "true"
+        {{- end }}
+      ports:
+        - port: 9091
+          protocol: TCP
 {{- end }}

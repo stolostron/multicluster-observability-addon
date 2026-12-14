@@ -360,6 +360,58 @@ func TestBuildValues(t *testing.T) {
 				assert.Empty(t, values.AlertmanagerNoProxy)
 			},
 		},
+		"network policy egress ports - default": {
+			Options: handlers.Options{
+				HubEndpoint: "observatorium.example.com",
+			},
+			Expect: func(t *testing.T, values *manifests.MetricsValues) {
+				assert.Equal(t, []int32{443, 6443}, values.NetworkPolicy.EndpointOpEgressPorts)
+				assert.Equal(t, []int32{443, 6443}, values.NetworkPolicy.PlatformAgentEgressPorts)
+			},
+		},
+		"network policy egress ports - custom hub port and proxy": {
+			Options: handlers.Options{
+				HubEndpoint: "hub:8443",
+				ProxyConfig: addon.ProxyConfig{
+					HTTPSProxy: func() *url.URL {
+						u, err := url.Parse("https://proxy:3128")
+						require.NoError(t, err)
+						return u
+					}(),
+				},
+			},
+			Expect: func(t *testing.T, values *manifests.MetricsValues) {
+				assert.Equal(t, []int32{443, 3128, 6443, 8443}, values.NetworkPolicy.EndpointOpEgressPorts)
+			},
+		},
+		"network policy egress ports - custom remote write ports": {
+			Options: handlers.Options{
+				Platform: handlers.Collector{
+					PrometheusAgent: &cooprometheusv1alpha1.PrometheusAgent{
+						Spec: cooprometheusv1alpha1.PrometheusAgentSpec{
+							RemoteWrite: []cooprometheusv1.RemoteWriteSpec{
+								{
+									URL: "https://custom-hub:9443/api/v1/write",
+									ProxyURL: func() *string {
+										s := "http://corporate-proxy:8080"
+										return &s
+									}(),
+								},
+								{
+									URL: "http://plain-http-receiver/api/v1/write",
+								},
+								{
+									URL: "https://k8s-api-port-hub:6443/api/v1/write",
+								},
+							},
+						},
+					},
+				},
+			},
+			Expect: func(t *testing.T, values *manifests.MetricsValues) {
+				assert.Equal(t, []int32{80, 443, 6443, 8080, 9443}, values.NetworkPolicy.PlatformAgentEgressPorts)
+			},
+		},
 	}
 
 	for name, tc := range testCases {
