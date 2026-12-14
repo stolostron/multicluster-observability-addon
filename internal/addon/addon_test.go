@@ -13,6 +13,7 @@ import (
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	"github.com/stolostron/multicluster-observability-addon/internal/analytics/rightsizing"
 	mconfig "github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -850,6 +851,31 @@ func rsFieldResult(name string) agent.FieldResult {
 			},
 		},
 	}
+}
+
+func TestManifestConfigs_UIPluginServerSideApply(t *testing.T) {
+	configs := ManifestConfigs()
+
+	var found *workv1.ManifestConfigOption
+	for i := range configs {
+		id := configs[i].ResourceIdentifier
+		if id.Group == "observability.openshift.io" && id.Resource == addoncfg.UiPluginsResource {
+			found = &configs[i]
+			break
+		}
+	}
+
+	require.NotNil(t, found, "expected a ManifestConfigOption for the monitoring UIPlugin")
+	assert.Equal(t, addoncfg.MonitoringUIPluginName, found.ResourceIdentifier.Name)
+
+	// Must use Server-Side Apply so MCOA does not strip externally-set fields
+	// (e.g. clusterHealthAnalyzer) from the shared UIPlugin, and Force so it
+	// can assert its own fields over a pre-existing object.
+	require.NotNil(t, found.UpdateStrategy)
+	assert.Equal(t, workv1.UpdateStrategyTypeServerSideApply, found.UpdateStrategy.Type)
+	require.NotNil(t, found.UpdateStrategy.ServerSideApply)
+	assert.True(t, found.UpdateStrategy.ServerSideApply.Force,
+		"force must be true so MCOA asserts its owned fields over a pre-existing UIPlugin")
 }
 
 func addUserWorkloadMetricsCustomizedVariables(aodc *addonapiv1beta1.AddOnDeploymentConfig) {
