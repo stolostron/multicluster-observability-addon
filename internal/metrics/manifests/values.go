@@ -3,8 +3,10 @@ package manifests
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
@@ -56,6 +58,12 @@ type MetricsValues struct {
 	PrometheusServerRemoteWrite   []cooprometheusv1.RemoteWriteSpec `json:"prometheusServerRemoteWrite,omitempty"`
 	AlertmanagerProxyURL          string                            `json:"alertmanagerProxyURL,omitempty"`
 	AlertmanagerNoProxy           string                            `json:"alertmanagerNoProxy,omitempty"`
+	NetworkPolicy                 NetworkPolicyValues               `json:"networkPolicy"`
+}
+
+type NetworkPolicyValues struct {
+	PlatformAgentEgressPorts []int32 `json:"platformAgentEgressPorts,omitempty"`
+	EndpointOpEgressPorts    []int32 `json:"endpointOpEgressPorts,omitempty"`
 }
 
 type MonitoringStackPatchValues struct {
@@ -391,7 +399,66 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 	ret.MonitoringStackPatches = patches
 	ret.PrometheusServerRemoteWrite = opts.PrometheusServerRemoteWrite
 
+	// NetworkPolicy egress ports
+	platformPorts := []int32{443, 6443}
+	if opts.Platform.PrometheusAgent != nil {
+		for _, rw := range opts.Platform.PrometheusAgent.Spec.RemoteWrite {
+			if port, ok := extractURLPort(string(rw.URL)); ok {
+				platformPorts = append(platformPorts, port)
+			}
+			if rw.ProxyURL != nil {
+				if port, ok := extractURLPort(*rw.ProxyURL); ok {
+					platformPorts = append(platformPorts, port)
+				}
+			}
+		}
+	}
+	slices.Sort(platformPorts)
+	ret.NetworkPolicy.PlatformAgentEgressPorts = slices.Compact(platformPorts)
+
+	endpointOpPorts := []int32{443, 6443}
+	if opts.HubEndpoint != "" {
+		if port, ok := extractURLPort(opts.HubEndpoint); ok {
+			endpointOpPorts = append(endpointOpPorts, port)
+		}
+	}
+	if ret.AlertmanagerProxyURL != "" {
+		if port, ok := extractURLPort(ret.AlertmanagerProxyURL); ok {
+			endpointOpPorts = append(endpointOpPorts, port)
+		}
+	}
+	slices.Sort(endpointOpPorts)
+	ret.NetworkPolicy.EndpointOpEgressPorts = slices.Compact(endpointOpPorts)
+
 	return ret, nil
+}
+
+func extractURLPort(rawURL string) (int32, bool) {
+	if rawURL == "" {
+		return 0, false
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return 0, false
+	}
+	portStr := u.Port()
+	if portStr != "" {
+		port, err := strconv.ParseInt(portStr, 10, 32)
+		if err == nil && port > 0 && port <= 65535 {
+			return int32(port), true
+		}
+		return 0, false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return 443, true
+	case "http":
+		return 80, true
+	}
+	return 0, false
 }
 
 func buildSecrets(secrets []*corev1.Secret) ([]ConfigValue, error) {

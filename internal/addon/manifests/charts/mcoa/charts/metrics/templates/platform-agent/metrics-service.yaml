@@ -4,8 +4,10 @@ kind: Service
 metadata:
   name: {{ .Values.platform.appName }}
   namespace: {{ .Release.Namespace }}
+  {{- if not .Values.deployNonOCPStack }}
   annotations:
     service.beta.openshift.io/serving-cert-secret-name: {{ .Values.platform.rbacProxyTlsSecret }}
+  {{- end }}
   labels:
     app.kubernetes.io/component: {{ .Values.platform.component }}
     app.kubernetes.io/name: {{ .Values.platform.appName }}
@@ -13,8 +15,13 @@ metadata:
 spec:
   ports:
   - name: metrics
+    {{- if .Values.deployNonOCPStack }}
+    port: 9090
+    targetPort: web
+    {{- else }}
     port: {{ .Values.platform.rbacProxyPort }}
     targetPort: metrics
+    {{- end }}
   selector:
     app.kubernetes.io/instance: {{ .Values.platform.appName }}
 {{- end }}

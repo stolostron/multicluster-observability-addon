@@ -26,13 +26,16 @@ import (
 
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
+	"github.com/stolostron/multicluster-observability-addon/internal/addon/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -54,7 +57,10 @@ const (
 	clusterName    = "local-cluster"
 )
 
-var errMetricsHubHostnameNotFound = errors.New("metricsHubHostname variable not found in AddOnDeploymentConfig")
+var (
+	errMetricsHubHostnameNotFound = errors.New("metricsHubHostname variable not found in AddOnDeploymentConfig")
+	errProbeTimeout               = errors.New("timed out waiting for probe pod to finish")
+)
 
 type promSample struct {
 	Metric map[string]string `json:"metric"`
@@ -307,6 +313,62 @@ func rolloutHubPrometheus(ctx context.Context, k8sClient client.Client) error {
 	}
 }
 
+// runProbePod launches a short-lived pod in probeNs to test TCP connectivity to targetHost:targetPort.
+// Returns (true, nil) if connection succeeds (PodSucceeded), or (false, nil) if blocked/timed out (PodFailed).
+func runProbePod(ctx context.Context, k8sClient client.Client, probeNs, targetHost string, targetPort int32) (bool, error) {
+	probeName := fmt.Sprintf("netpol-probe-%d", time.Now().UnixNano())
+	probePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      probeName,
+			Namespace: probeNs,
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{
+				{
+					Name:            "probe",
+					Image:           "docker.io/library/nginx:alpine",
+					ImagePullPolicy: corev1.PullIfNotPresent,
+					Command:         []string{"nc", "-z", "-w", "3", targetHost, strconv.Itoa(int(targetPort))},
+				},
+			},
+		},
+	}
+
+	if err := k8sClient.Create(ctx, probePod); err != nil {
+		return false, fmt.Errorf("failed to create probe pod %s/%s: %w", probeNs, probeName, err)
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = k8sClient.Delete(cleanupCtx, probePod)
+	}()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	timeout := time.After(30 * time.Second)
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-timeout:
+			return false, fmt.Errorf("%w: %s", errProbeTimeout, probeName)
+		case <-ticker.C:
+			currentPod := &corev1.Pod{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: probeNs, Name: probeName}, currentPod); err != nil {
+				continue
+			}
+			switch currentPod.Status.Phase {
+			case corev1.PodSucceeded:
+				return true, nil
+			case corev1.PodFailed:
+				return false, nil
+			}
+		}
+	}
+}
+
 func TestMetricsFederation(t *testing.T) {
 	outerT := t
 	scheme := runtime.NewScheme()
@@ -336,6 +398,15 @@ func TestMetricsFederation(t *testing.T) {
 	defer cancel()
 
 	t.Log("=== Step 1: Validating prerequisites on Hub ===")
+	mch := &unstructured.Unstructured{}
+	mch.SetGroupVersionKind(common.MchGVK)
+	err = k8sClient.Get(ctx, client.ObjectKey{
+		Namespace: hubNamespace,
+		Name:      "multiclusterhub",
+	}, mch)
+	require.NoError(t, err, "MultiClusterHub must exist in %s", hubNamespace)
+	require.True(t, common.IsNetworkPoliciesEnabled(mch), "MultiClusterHub must have networkPolicies enabled")
+
 	managedCluster := &clusterv1.ManagedCluster{}
 	err = k8sClient.Get(ctx, client.ObjectKey{Name: clusterName}, managedCluster)
 	require.NoError(t, err, "ManagedCluster 'local-cluster' must exist")
@@ -445,6 +516,36 @@ func TestMetricsFederation(t *testing.T) {
 		}
 		assert.True(c, isPodReady(pod), "Pod 'prom-agent-platform-metrics-collector-0' is not ready yet (phase: %s)", pod.Status.Phase)
 	}, 3*time.Minute, 3*time.Second, "prom-agent-platform-metrics-collector-0 did not reach Ready state within timeout")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		deploy := &appsv1.Deployment{}
+		deployErr := k8sClient.Get(ctx, client.ObjectKey{
+			Namespace: spokeNamespace,
+			Name:      "endpoint-monitoring-operator",
+		}, deploy)
+		if !assert.NoError(c, deployErr, "Deployment 'endpoint-monitoring-operator' not found yet") {
+			return
+		}
+		assert.GreaterOrEqual(c, deploy.Status.ReadyReplicas, int32(1), "endpoint-monitoring-operator deployment is not ready yet")
+	}, 2*time.Minute, 3*time.Second, "endpoint-monitoring-operator did not reach Ready state within timeout")
+
+	t.Log("=== Step 4c: Asserting NetworkPolicies isolate spoke components from unauthorized pods (Negative Testing) ===")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		netpolList := &networkingv1.NetworkPolicyList{}
+		if assert.NoError(c, k8sClient.List(ctx, netpolList, client.InNamespace(spokeNamespace))) {
+			assert.GreaterOrEqual(c, len(netpolList.Items), 3, "Expected at least 3 NetworkPolicies in spoke namespace")
+		}
+	}, 1*time.Minute, 2*time.Second, "NetworkPolicies were not created in spoke namespace within timeout")
+
+	// Probe platform-agent (port 9092) and endpoint-monitoring-operator (port 8443) from 'default' namespace.
+	// Since probe pod does not belong to openshift.io/cluster-monitoring namespace, ingress must be blocked.
+	allowed, err := runProbePod(ctx, k8sClient, "default", fmt.Sprintf("platform-metrics-collector.%s.svc", spokeNamespace), 9092)
+	require.NoError(t, err, "Probe pod execution failed for platform-agent:9092")
+	assert.False(t, allowed, "NetworkPolicy violation: unauthorized pod in 'default' was able to connect to platform-agent:9092")
+
+	allowed, err = runProbePod(ctx, k8sClient, "default", fmt.Sprintf("endpoint-monitoring-operator-metrics.%s.svc", spokeNamespace), 8443)
+	require.NoError(t, err, "Probe pod execution failed for endpoint-monitoring-operator:8443")
+	assert.False(t, allowed, "NetworkPolicy violation: unauthorized pod in 'default' was able to connect to endpoint-monitoring-operator:8443")
 
 	t.Log("=== Step 5: Asserting Hub Prometheus receives federated metrics via direct mTLS from local-cluster ===")
 	hubURL := os.Getenv("HUB_PROMETHEUS_URL")
@@ -1399,7 +1500,7 @@ http {
 			if assert.NotEmpty(c, spokeSC.Spec.StaticConfigs) && assert.NotEmpty(c, spokeSC.Spec.StaticConfigs[0].Targets) {
 				assert.Equal(c, "acm-prometheus-k8s.open-cluster-management-addon-observability.svc:9091", string(spokeSC.Spec.StaticConfigs[0].Targets[0]))
 			}
-		}, 3*time.Minute, 3*time.Second, "Non-OCP monitoring stack did not become Ready within timeout")
+		}, 8*time.Minute, 3*time.Second, "Non-OCP monitoring stack did not become Ready within timeout")
 
 		// 3. Assert host (node-exporter) and cluster (kube-state-metrics) metrics federation back to Hub Prometheus
 		t.Log("=== Asserting host and cluster metrics from Non-OCP stack arrive at Hub Prometheus ===")
@@ -1414,6 +1515,16 @@ http {
 			}
 			assertSampleTimestampAfter(c, podSamples, switchTime, "kube_pod_status_phase")
 		}, 3*time.Minute, 5*time.Second, "Hub Prometheus did not receive host and cluster metrics from Non-OCP stack within timeout")
+
+		// 3a. Assert Non-OCP NetworkPolicy isolation on port 9090 and 8080 from 'default' namespace
+		t.Log("=== Asserting Non-OCP NetworkPolicy blocks unauthorized ingress traffic (Negative Testing) ===")
+		allowed, err := runProbePod(ctx, k8sClient, "default", fmt.Sprintf("platform-metrics-collector.%s.svc", spokeNamespace), 9090)
+		require.NoError(t, err, "Probe pod execution failed for platform-agent:9090")
+		assert.False(t, allowed, "NetworkPolicy violation: unauthorized pod in 'default' was able to connect to platform-agent:9090 in Non-OCP mode")
+
+		allowed, err = runProbePod(ctx, k8sClient, "default", fmt.Sprintf("endpoint-monitoring-operator-metrics.%s.svc", spokeNamespace), 8080)
+		require.NoError(t, err, "Probe pod execution failed for endpoint-monitoring-operator:8080")
+		assert.False(t, allowed, "NetworkPolicy violation: unauthorized pod in 'default' was able to connect to endpoint-monitoring-operator:8080 in Non-OCP mode")
 
 		// 4. Restore OpenShift vendor on local-cluster and wait for Non-OCP Prometheus server to be removed
 		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {

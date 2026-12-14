@@ -212,6 +212,7 @@ IMAGES_TO_LOAD=(
     "quay.io/brancz/kube-rbac-proxy:${KUBE_RBAC_PROXY_VERSION}"
     localhost/kube-state-metrics:kind-e2e
     "quay.io/prometheus/node-exporter:${NODE_EXPORTER_VERSION}"
+    registry.k8s.io/networking/kube-network-policies:v1.1.3
 )
 
 for img in "${IMAGES_TO_LOAD[@]}"; do
@@ -229,6 +230,10 @@ done
 
 echo "Verifying loaded images in KinD node:"
 "${CONTAINER_ENGINE}" exec "${CLUSTER_NAME}-control-plane" crictl images
+
+echo "=== 4b. Deploying kube-network-policies DaemonSet for NetworkPolicy enforcement ==="
+kubectl apply -f "${SCRIPT_DIR}/../manifests/00-kube-network-policies.yaml"
+kubectl rollout status -n kube-system ds/kube-network-policies --timeout=120s
 
 echo "=== 5. Initializing OCM Hub via clusteradm ==="
 JOIN_FILE="/tmp/mcoa-join.sh"
