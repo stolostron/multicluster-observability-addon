@@ -10,6 +10,7 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	imanifests "github.com/stolostron/multicluster-observability-addon/internal/analytics/incident-detection/manifests"
+	apiserver "github.com/stolostron/multicluster-observability-addon/internal/perses/dashboards/acm/k8s/apiserver"
 	rsperses "github.com/stolostron/multicluster-observability-addon/internal/perses/dashboards/rightsizing"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm"
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
@@ -276,6 +277,16 @@ func buildK8sDashboards() []DashboardValue {
 			})
 		}
 	}
+
+	// The custom API server dashboard matches the Grafana original
+	// (dash-k8s-apiserver.yaml in MCO). It replaces the upstream
+	// community-mixins one, which is an SLO-style layout already shipped
+	// separately as k8s-slo-api-server. See ACM-50282.
+	customBuilders := []DashboardBuilder{
+		{apiserver.BuildAPIServerOverview, "APIServerOverview"},
+	}
+	dashboards = append(dashboards, buildDashboards(customBuilders, dsThanos, config.InstallNamespace)...)
+
 	return dashboards
 }
 

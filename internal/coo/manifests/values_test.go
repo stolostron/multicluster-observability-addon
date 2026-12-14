@@ -62,6 +62,24 @@ func TestBuildValuesOmitsVirtualizationOnSpoke(t *testing.T) {
 	}
 }
 
+// The custom API server dashboard must replace the upstream community-mixins
+// one, which is an SLO-style layout shipped separately as k8s-slo-api-server.
+// See ACM-50282.
+func TestBuildValuesUsesCustomAPIServerDashboard(t *testing.T) {
+	values := BuildValues(metricsUIOptions(), false, true, false)
+	names := dashboardNameSet(values.Dashboards)
+
+	assert.Contains(t, names, "k8s-apiserver")
+	assert.NotContains(t, names, "api-server-overview")
+	assert.Contains(t, names, "k8s-slo-api-server")
+
+	for _, db := range values.Dashboards {
+		if db.Name == "k8s-apiserver" {
+			assert.NotEmpty(t, db.Data)
+		}
+	}
+}
+
 func metricsUIOptions() addon.Options {
 	return addon.Options{
 		Platform: addon.PlatformOptions{
