@@ -66,7 +66,7 @@ func HealthProber(getter addonutils.AddOnDeploymentConfigGetter, logger logr.Log
 			HealthChecker: func(fields []agent.FieldResult, mc *v1.ManagedCluster, mcao *addonapiv1beta1.ManagedClusterAddOn) error {
 				if err := healthChecker(getter, fields, mc, mcao); err != nil {
 					addonmetrics.HealthCheckStatus.WithLabelValues(mc.Name, addonmetrics.SubsystemOverall).Set(0)
-					logger.V(1).Info("health check failed for managed cluster", "clusterName", mc.Name, "error", err)
+					logger.V(1).Info("health check failed for managed cluster", "clusterName", mc.Name, "error", err.Error())
 					return fmt.Errorf("healthChecker failed: %w", err)
 				}
 				addonmetrics.HealthCheckStatus.WithLabelValues(mc.Name, addonmetrics.SubsystemOverall).Set(1)
