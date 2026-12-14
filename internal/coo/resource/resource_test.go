@@ -183,7 +183,7 @@ var allDashboardNames = []string{
 	"acm-virtual-machines-top-consumers",
 	"acm-virtual-machines-utilization",
 	"api-server-overview", // retired, kept for upgrade cleanup; see retiredDashboardNames
-	"etcd-overview",
+	"etcd-overview",       // retired, kept for upgrade cleanup; see retiredDashboardNames
 	"k8s-apiserver",
 	"k8s-compute-resources-cluster",
 	"k8s-compute-resources-namespace-pods",
@@ -191,6 +191,7 @@ var allDashboardNames = []string{
 	"k8s-compute-resources-node-pods",
 	"k8s-compute-resources-pod",
 	"k8s-compute-resources-workload",
+	"k8s-etcd",
 	"k8s-networking-cluster",
 	"k8s-networking-namespace-pods",
 	"k8s-networking-node",
@@ -212,12 +213,13 @@ var allDashboardNames = []string{
 }
 
 // Dashboard names produced by buildK8sPersesDashboards: the community-mixins
-// Kubernetes and etcd mixins (which emit v1alpha2 PersesDashboards that
+// Kubernetes mixins (which emit v1alpha2 PersesDashboards that
 // runtimeObjectsToDashboardCRs converts to the v1alpha1 CRs applied on the
-// hub), plus the custom API server dashboard built from dashboard.Builder.
+// hub), plus the custom API server and etcd dashboards built from
+// dashboard.Builder.
 var k8sMixinDashboardNames = []string{
-	"etcd-overview",
 	"k8s-apiserver",
+	"k8s-etcd",
 	"kubernetes-multi-cluster-resources-overview",
 	"kubernetes-namespace-resources-overview",
 	"kubernetes-node-resources-overview",

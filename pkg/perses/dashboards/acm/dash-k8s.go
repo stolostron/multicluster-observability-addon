@@ -4,7 +4,6 @@ import (
 	"flag"
 
 	dashboards "github.com/perses/community-mixins/pkg/dashboards"
-	k8sEtcd "github.com/perses/community-mixins/pkg/dashboards/etcd"
 	k8sComputeResources "github.com/perses/community-mixins/pkg/dashboards/kubernetes/compute_resources"
 	"github.com/perses/perses/go-sdk/dashboard"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,13 +54,6 @@ func BuildK8sDashboards(project string, datasource string, clusterLabelName stri
 	dashboardWriter.Add(k8sComputeResources.BuildKubernetesWorkloadOverview(project, datasource, clusterLabelName, dashboardVars...))
 	dashboardWriter.Add(k8sComputeResources.BuildKubernetesWorkloadNamespaceOverview(project, datasource, clusterLabelName, dashboardVars...))
 
-	objs := dashboardWriter.OperatorResources()
-	return objs, nil
-}
-
-func BuildETCDDashboards(project string, datasource string, clusterLabelName string) (obj []runtime.Object, err error) {
-	dashboardWriter := dashboards.NewDashboardWriter()
-	dashboardWriter.Add(k8sEtcd.BuildETCDOverview(project, datasource, clusterLabelName))
 	objs := dashboardWriter.OperatorResources()
 	return objs, nil
 }

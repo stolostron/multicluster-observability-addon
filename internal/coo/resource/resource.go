@@ -28,6 +28,7 @@ import (
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
 	k8sapiserver "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/apiserver"
 	compute "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/compute"
+	k8setcd "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/etcd"
 	networking "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/networking"
 	slo "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/slo"
 	incident_management "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/incident-management"
@@ -651,6 +652,7 @@ var (
 // upgrade.
 var retiredDashboardNames = map[string]struct{}{
 	"api-server-overview": {}, // replaced by k8s-apiserver (ACM-50282)
+	"etcd-overview":       {}, // replaced by k8s-etcd
 }
 
 func allPossibleDashboardNames() map[string]struct{} {
@@ -853,7 +855,6 @@ func buildK8sPersesDashboards() ([]persesv1.PersesDashboard, error) {
 	}
 	builders := []multiBuilder{
 		{acm.BuildK8sDashboards, "Kubernetes"},
-		{acm.BuildETCDDashboards, "ETCD"},
 	}
 
 	var result []persesv1.PersesDashboard
@@ -869,13 +870,14 @@ func buildK8sPersesDashboards() ([]persesv1.PersesDashboard, error) {
 		result = append(result, dbs...)
 	}
 
-	apiServerDbs, err := buildFromBuilders([]dashboardBuilderFunc{
+	customDbs, err := buildFromBuilders([]dashboardBuilderFunc{
 		k8sapiserver.BuildAPIServerOverview,
+		k8setcd.BuildETCDOverview,
 	}, dsThanos, addoncfg.InstallNamespace)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build Kubernetes API server dashboard: %w", err)
+		return nil, fmt.Errorf("failed to build custom Kubernetes dashboards: %w", err)
 	}
-	result = append(result, apiServerDbs...)
+	result = append(result, customDbs...)
 
 	return result, nil
 }
