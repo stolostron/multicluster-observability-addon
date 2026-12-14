@@ -50,7 +50,10 @@ rules:
 # HyperShift HCP ServiceMonitor reconciliation
 - apiGroups: ["hypershift.openshift.io"]
   resources: ["hostedclusters"]
-  verbs: ["get", "list", "watch"]
+  verbs: ["get", "list"]
 - apiGroups: ["monitoring.coreos.com"]
-  resources: ["servicemonitors", "prometheusrules"]
+  resources: ["servicemonitors"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["monitoring.coreos.com"]
+  resources: ["prometheusrules"]
+  verbs: ["get", "list", "watch"]

@@ -1468,31 +1468,39 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 	serviceMonitors := common.FilterResourcesByLabelSelector[*prometheusv1.ServiceMonitor](clientObjs, nil)
 	assert.Len(t, serviceMonitors, 3) // meta monitoring, obo-prometheus operator, endpoint-monitoring-operator
 
-	// Verify endpoint-monitoring-operator ClusterRole grants HyperShift and monitoring.coreos.com permissions.
-	clusterRoles := common.FilterResourcesByLabelSelector[*rbacv1.ClusterRole](clientObjs, map[string]string{
-		addoncfg.ComponentK8sLabelKey: "endpoint-monitoring-operator",
+	// Verify endpoint-monitoring-operator ClusterRole grants what the HCP ServiceMonitor reconciler needs, and no more.
+	clusterRoles := common.FilterResourcesByLabelSelector[*rbacv1.ClusterRole](clientObjs, nil)
+	findClusterRole := func(name string) *rbacv1.ClusterRole {
+		idx := slices.IndexFunc(clusterRoles, func(cr *rbacv1.ClusterRole) bool { return cr.Name == name })
+		require.NotEqual(t, -1, idx, "ClusterRole %s must exist", name)
+		return clusterRoles[idx]
+	}
+
+	emoRole := findClusterRole("acm-endpoint-monitoring-operator")
+	assert.True(t, rulesAllow(emoRole.Rules, "hypershift.openshift.io", "hostedclusters", "get", "list"))
+	assert.True(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "servicemonitors", "get", "list", "watch", "create", "update", "patch", "delete"))
+	assert.True(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "get", "list", "watch"))
+	assert.False(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "create"), "prometheusrules must be read-only")
+	assert.False(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "delete"), "prometheusrules must be read-only")
+
+	// The pre-delete cleanup job removes the HCP ServiceMonitors managed by endpoint-monitoring-operator.
+	cleanupRole := findClusterRole("acm-observability-addon-cleanup")
+	assert.True(t, rulesAllow(cleanupRole.Rules, "monitoring.coreos.com", "servicemonitors", "list", "delete"))
+}
+
+// rulesAllow returns true when a single rule grants all the verbs on the resource of the API group.
+func rulesAllow(rules []rbacv1.PolicyRule, apiGroup, resource string, verbs ...string) bool {
+	return slices.ContainsFunc(rules, func(rule rbacv1.PolicyRule) bool {
+		if !slices.Contains(rule.APIGroups, apiGroup) || !slices.Contains(rule.Resources, resource) {
+			return false
+		}
+		for _, verb := range verbs {
+			if !slices.Contains(rule.Verbs, verb) {
+				return false
+			}
+		}
+		return true
 	})
-	var emoRole *rbacv1.ClusterRole
-	for _, cr := range clusterRoles {
-		if cr.Name == "acm-endpoint-monitoring-operator" {
-			emoRole = cr
-			break
-		}
-	}
-	require.NotNil(t, emoRole, "acm-endpoint-monitoring-operator ClusterRole must exist")
-	var hasHostedClustersRule, hasMonitoringRule bool
-	for _, rule := range emoRole.Rules {
-		if slices.Contains(rule.APIGroups, "hypershift.openshift.io") && slices.Contains(rule.Resources, "hostedclusters") {
-			hasHostedClustersRule = true
-		}
-		if slices.Contains(rule.APIGroups, "monitoring.coreos.com") &&
-			slices.Contains(rule.Resources, "servicemonitors") &&
-			slices.Contains(rule.Resources, "prometheusrules") {
-			hasMonitoringRule = true
-		}
-	}
-	assert.True(t, hasHostedClustersRule, "endpoint-monitoring-operator ClusterRole must allow reading hostedclusters")
-	assert.True(t, hasMonitoringRule, "endpoint-monitoring-operator ClusterRole must allow managing servicemonitors and prometheusrules")
 }
 
 func newAddonDeploymentConfig() *addonapiv1beta1.AddOnDeploymentConfig {
