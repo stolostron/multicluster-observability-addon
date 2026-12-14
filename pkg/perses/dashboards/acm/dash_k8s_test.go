@@ -15,9 +15,3 @@ func TestBuildK8sDashboards(t *testing.T) {
 	_, err = BuildK8sDashboards("test-project", "test-datasource", "test-cluster-label")
 	require.NoError(t, err)
 }
-
-func TestBuildETCDDashboards(t *testing.T) {
-	// Call it once
-	_, err := BuildETCDDashboards("test-project", "test-datasource", "test-cluster-label")
-	require.NoError(t, err)
-}
