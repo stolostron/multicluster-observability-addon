@@ -5,6 +5,7 @@
 package validation
 
 import (
+	"fmt"
 	"time"
 
 	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -60,11 +61,47 @@ func (g ruleGroupGuard) enforce() (*string, *int) {
 	return interval, limit
 }
 
+// issues reports the values that enforce would change on purpose: an unset limit is silently
+// defaulted and not reported.
+func (g ruleGroupGuard) issues(groupIdx int) []Issue {
+	var issues []Issue
+	if g.interval != nil && *g.interval != "" {
+		if d, err := model.ParseDuration(*g.interval); err == nil && d < MinRuleGroupInterval {
+			issues = append(issues, Issue{
+				FieldPath: fmt.Sprintf("spec.groups[%d].interval", groupIdx),
+				Reason:    "EvaluationIntervalTooShort",
+				Message:   fmt.Sprintf("interval %s is below the minimum of %s and is raised to %s on managed clusters", *g.interval, MinRuleGroupInterval, MinRuleGroupInterval),
+			})
+		}
+	}
+	if g.limit != nil && (*g.limit <= 0 || *g.limit > MaxRuleGroupLimit) {
+		issues = append(issues, Issue{
+			FieldPath: fmt.Sprintf("spec.groups[%d].limit", groupIdx),
+			Reason:    "RuleLimitTooHigh",
+			Message:   fmt.Sprintf("limit %d exceeds the maximum of %d (0 means unlimited) and is lowered to %d on managed clusters", *g.limit, MaxRuleGroupLimit, MaxRuleGroupLimit),
+		})
+	}
+	return issues
+}
+
 func durationPtr[T ~string](d *T) *string {
 	if d == nil {
 		return nil
 	}
 	return ptr.To(string(*d))
+}
+
+// ValidatePrometheusRuleGuardrails reports the rule group settings that EnforcePrometheusRuleGuardrails
+// overrides when deploying the rule.
+func ValidatePrometheusRuleGuardrails(spec *prometheusv1.PrometheusRuleSpec) Result {
+	if spec == nil {
+		return Result{}
+	}
+	var issues []Issue
+	for i, g := range spec.Groups {
+		issues = append(issues, ruleGroupGuard{interval: durationPtr(g.Interval), limit: g.Limit}.issues(i)...)
+	}
+	return newResult(issues)
 }
 
 // EnforcePrometheusRuleGuardrails returns a copy of spec with every group interval raised to at

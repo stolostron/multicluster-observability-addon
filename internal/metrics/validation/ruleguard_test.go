@@ -17,11 +17,12 @@ import (
 
 func TestRuleGroupGuardrails(t *testing.T) {
 	tests := []struct {
-		name         string
-		interval     *string
-		limit        *int
-		wantInterval *string
-		wantLimit    int
+		name            string
+		interval        *string
+		limit           *int
+		wantInterval    *string
+		wantLimit       int
+		wantIssueReason []string
 	}{
 		{
 			name:         "unset interval and limit: limit defaulted silently",
@@ -41,10 +42,11 @@ func TestRuleGroupGuardrails(t *testing.T) {
 			wantLimit:    MaxRuleGroupLimit,
 		},
 		{
-			name:         "short interval is clamped",
-			interval:     ptr.To("10s"),
-			wantInterval: ptr.To("30s"),
-			wantLimit:    MaxRuleGroupLimit,
+			name:            "short interval is clamped",
+			interval:        ptr.To("10s"),
+			wantInterval:    ptr.To("30s"),
+			wantLimit:       MaxRuleGroupLimit,
+			wantIssueReason: []string{"EvaluationIntervalTooShort"},
 		},
 		{
 			name:      "lower limit is kept",
@@ -52,21 +54,24 @@ func TestRuleGroupGuardrails(t *testing.T) {
 			wantLimit: 500,
 		},
 		{
-			name:      "higher limit is capped",
-			limit:     ptr.To(MaxRuleGroupLimit + 1),
-			wantLimit: MaxRuleGroupLimit,
+			name:            "higher limit is capped",
+			limit:           ptr.To(MaxRuleGroupLimit + 1),
+			wantLimit:       MaxRuleGroupLimit,
+			wantIssueReason: []string{"RuleLimitTooHigh"},
 		},
 		{
-			name:      "explicit unlimited is capped",
-			limit:     ptr.To(0),
-			wantLimit: MaxRuleGroupLimit,
+			name:            "explicit unlimited is capped",
+			limit:           ptr.To(0),
+			wantLimit:       MaxRuleGroupLimit,
+			wantIssueReason: []string{"RuleLimitTooHigh"},
 		},
 		{
-			name:         "both violations",
-			interval:     ptr.To("1s"),
-			limit:        ptr.To(1_000_000),
-			wantInterval: ptr.To("30s"),
-			wantLimit:    MaxRuleGroupLimit,
+			name:            "both violations",
+			interval:        ptr.To("1s"),
+			limit:           ptr.To(1_000_000),
+			wantInterval:    ptr.To("30s"),
+			wantLimit:       MaxRuleGroupLimit,
+			wantIssueReason: []string{"EvaluationIntervalTooShort", "RuleLimitTooHigh"},
 		},
 	}
 
@@ -90,6 +95,16 @@ func TestRuleGroupGuardrails(t *testing.T) {
 			}
 			require.NotNil(t, enforced.Groups[0].Limit)
 			assert.Equal(t, tt.wantLimit, *enforced.Groups[0].Limit)
+
+			res := ValidatePrometheusRuleGuardrails(&spec)
+			var reasons []string
+			for _, issue := range res.Issues {
+				reasons = append(reasons, issue.Reason)
+			}
+			assert.ElementsMatch(t, tt.wantIssueReason, reasons)
+
+			// The enforced spec must not be reported anymore.
+			assert.True(t, ValidatePrometheusRuleGuardrails(&enforced).Valid())
 		})
 	}
 }
