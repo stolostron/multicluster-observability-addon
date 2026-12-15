@@ -2,7 +2,6 @@ package remotewrite
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -10,11 +9,24 @@ import (
 	"strings"
 
 	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/promql/parser"
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
+	"github.com/stolostron/multicluster-observability-addon/internal/metrics/validation"
 	"k8s.io/utils/ptr"
 )
+
+// ValidateSelectors reports whether the match[] selectors of scrapeConfig can be transpiled.
+func ValidateSelectors(scrapeConfig *cooprometheusv1alpha1.ScrapeConfig) error {
+	if scrapeConfig == nil {
+		return nil
+	}
+	for _, mStr := range scrapeConfig.Spec.Params["match[]"] {
+		if _, err := validation.ParseMetricSelector(mStr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func Transpile(scrapeConfig *cooprometheusv1alpha1.ScrapeConfig, agent *cooprometheusv1alpha1.PrometheusAgent) ([]*cooprometheusv1.RemoteWriteSpec, error) {
 	if scrapeConfig == nil {
@@ -26,12 +38,13 @@ func Transpile(scrapeConfig *cooprometheusv1alpha1.ScrapeConfig, agent *cooprome
 		return nil, nil
 	}
 
-	promqlParser := parser.NewParser(parser.Options{})
 	parsedSelectors := make([][]*labels.Matcher, 0, len(matchersList))
 	for _, mStr := range matchersList {
-		matchers, err := promqlParser.ParseMetricSelector(mStr)
+		// Parsing is shared with the hub validation so that a selector reported as invalid on the
+		// hub resource is exactly a selector that cannot be transpiled.
+		matchers, err := validation.ParseMetricSelector(mStr)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse metric selector %q: %w", mStr, err)
+			return nil, err
 		}
 		if len(matchers) > 0 {
 			parsedSelectors = append(parsedSelectors, matchers)

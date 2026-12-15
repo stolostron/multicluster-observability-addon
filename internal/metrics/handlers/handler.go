@@ -770,6 +770,17 @@ func (o *OptionsBuilder) processScrapeConfigs(
 			continue
 		}
 
+		// Raw scrape configs targeting COO stacks or non-OpenShift clusters are transpiled by MCOA into
+		// remote write relabelings, which fails on an invalid match[] selector. Skip the scrape config
+		// rather than failing the manifests of the whole cluster: the error is reported on the hub
+		// resource by the metrics configuration validation controller. Other raw scrape configs are
+		// exported as-is, like any invalid configuration.
+		transpiled := !isOCP || len(parseCOOMonitoringStacks(sc.Annotations)) > 0
+		if err := remotewrite.ValidateSelectors(sc); transpiled && err != nil {
+			o.Logger.V(1).Info("skipping raw scrape config with an invalid match[] selector", "namespace", sc.Namespace, "name", sc.Name, "error", err.Error())
+			continue
+		}
+
 		if sc.Labels == nil {
 			sc.Labels = map[string]string{}
 		}
