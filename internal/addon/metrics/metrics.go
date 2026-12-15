@@ -77,6 +77,17 @@ var (
 		},
 		[]string{"cluster", "result"},
 	)
+
+	// ConfigValidationResources tracks the current count of hub metrics configuration resources by
+	// group, resource, and validation result.
+	ConfigValidationResources = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Subsystem: Subsystem,
+			Name:      "config_validation_resources",
+			Help:      "Current count of hub metrics configuration resources by group, resource, and validation result.",
+		},
+		[]string{"group", "resource", "result"},
+	)
 )
 
 func init() {
@@ -86,5 +97,6 @@ func init() {
 		HealthCheckStatus,
 		HealthCheckFailures,
 		ClusterReconcileTotal,
+		ConfigValidationResources,
 	)
 }

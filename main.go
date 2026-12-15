@@ -18,6 +18,7 @@ import (
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	addonctrl "github.com/stolostron/multicluster-observability-addon/internal/controllers/addon"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/defaulthubstack"
+	"github.com/stolostron/multicluster-observability-addon/internal/controllers/metricsvalidation"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/resourcecreator"
 	"github.com/stolostron/multicluster-observability-addon/internal/controllers/watcher"
 	tlshelper "github.com/stolostron/multicluster-observability-addon/pkg/util"
@@ -198,6 +199,10 @@ func runControllers(ctx context.Context, kubeConfig *rest.Config) error {
 
 	if err = defaulthubstack.SetupWithManager(sharedMgr, logger); err != nil {
 		return fmt.Errorf("unable to create COO hub resource controller: %w", err)
+	}
+
+	if err = metricsvalidation.SetupWithManager(sharedMgr, logger); err != nil {
+		return fmt.Errorf("unable to create metrics configuration validation controller: %w", err)
 	}
 
 	go func() {
