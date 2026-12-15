@@ -47,13 +47,10 @@ rules:
 - apiGroups: ["apiextensions.k8s.io"]
   resources: ["customresourcedefinitions"]
   verbs: ["get", "list", "watch", "create", "update", "patch"]
-# HyperShift HCP ServiceMonitor reconciliation
+# HyperShift HCP ServiceMonitor and PrometheusRule reconciliation
 - apiGroups: ["hypershift.openshift.io"]
   resources: ["hostedclusters"]
   verbs: ["get", "list"]
 - apiGroups: ["monitoring.coreos.com"]
-  resources: ["servicemonitors"]
+  resources: ["servicemonitors", "prometheusrules"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["monitoring.coreos.com"]
-  resources: ["prometheusrules"]
-  verbs: ["get", "list", "watch"]

@@ -1468,7 +1468,8 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 	serviceMonitors := common.FilterResourcesByLabelSelector[*prometheusv1.ServiceMonitor](clientObjs, nil)
 	assert.Len(t, serviceMonitors, 3) // meta monitoring, obo-prometheus operator, endpoint-monitoring-operator
 
-	// Verify endpoint-monitoring-operator ClusterRole grants what the HCP ServiceMonitor reconciler needs, and no more.
+	// Verify endpoint-monitoring-operator ClusterRole grants what the HCP ServiceMonitor and PrometheusRule
+	// reconciler needs, and no more.
 	clusterRoles := common.FilterResourcesByLabelSelector[*rbacv1.ClusterRole](clientObjs, nil)
 	findClusterRole := func(name string) *rbacv1.ClusterRole {
 		idx := slices.IndexFunc(clusterRoles, func(cr *rbacv1.ClusterRole) bool { return cr.Name == name })
@@ -1478,14 +1479,17 @@ func TestHelmBuild_Metrics_HCP(t *testing.T) {
 
 	emoRole := findClusterRole("acm-endpoint-monitoring-operator")
 	assert.True(t, rulesAllow(emoRole.Rules, "hypershift.openshift.io", "hostedclusters", "get", "list"))
-	assert.True(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "servicemonitors", "get", "list", "watch", "create", "update", "patch", "delete"))
-	assert.True(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "get", "list", "watch"))
-	assert.False(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "create"), "prometheusrules must be read-only")
-	assert.False(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", "prometheusrules", "delete"), "prometheusrules must be read-only")
+	assert.False(t, rulesAllow(emoRole.Rules, "hypershift.openshift.io", "hostedclusters", "watch"), "hostedclusters are listed, not watched")
+	for _, resource := range []string{"servicemonitors", "prometheusrules"} {
+		assert.True(t, rulesAllow(emoRole.Rules, "monitoring.coreos.com", resource, "get", "list", "watch", "create", "update", "patch", "delete"), resource)
+	}
 
-	// The pre-delete cleanup job removes the HCP ServiceMonitors managed by endpoint-monitoring-operator.
+	// The pre-delete cleanup job removes the HCP ServiceMonitors and PrometheusRules managed by endpoint-monitoring-operator.
 	cleanupRole := findClusterRole("acm-observability-addon-cleanup")
-	assert.True(t, rulesAllow(cleanupRole.Rules, "monitoring.coreos.com", "servicemonitors", "list", "delete"))
+	for _, resource := range []string{"servicemonitors", "prometheusrules"} {
+		assert.True(t, rulesAllow(cleanupRole.Rules, "monitoring.coreos.com", resource, "list", "delete"), resource)
+		assert.False(t, rulesAllow(cleanupRole.Rules, "monitoring.coreos.com", resource, "create"), resource)
+	}
 }
 
 // rulesAllow returns true when a single rule grants all the verbs on the resource of the API group.
