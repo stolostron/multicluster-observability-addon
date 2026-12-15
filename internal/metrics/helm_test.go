@@ -1843,7 +1843,6 @@ func renderMetricsAddon(t *testing.T, isOCP, platformMetrics, userMetrics, npEna
 	require.NoError(t, addonapiv1beta1.Install(scheme))
 	require.NoError(t, workv1.Install(scheme))
 	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
 	require.NoError(t, configv1.Install(scheme))
 	require.NoError(t, prometheusv1.AddToScheme(scheme))
 	require.NoError(t, clusterinfov1beta1.AddToScheme(scheme))
