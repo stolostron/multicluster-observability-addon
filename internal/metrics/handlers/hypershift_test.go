@@ -98,12 +98,13 @@ func TestBuildHypershiftResources(t *testing.T) {
 		assert.Equal(t, `a\.b`, opts.UserWorkloads.ScrapeConfigs[0].Spec.MetricRelabelConfigs[1].Regex)
 	})
 
-	t.Run("skips hypershift resources when no HCP scrapeConfigs exist", func(t *testing.T) {
+	t.Run("delivers HCP rules when no HCP scrapeConfigs exist", func(t *testing.T) {
 		t.Parallel()
 
 		configResources := []client.Object{
 			newScrapeConfig("uwl-sc", config.UserWorkloadPrometheusMatchLabels),
 			newRule("etcd-rule", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+			newRule("uwl-rule", config.UserWorkloadPrometheusMatchLabels), // unrelated, must be ignored
 		}
 
 		o := &OptionsBuilder{Logger: logr.Discard()}
@@ -111,10 +112,11 @@ func TestBuildHypershiftResources(t *testing.T) {
 		o.buildHypershiftResources(opts, testSpokeID, configResources)
 
 		assert.Empty(t, opts.UserWorkloads.ScrapeConfigs)
-		assert.Empty(t, opts.UserWorkloads.Rules)
+		require.Len(t, opts.UserWorkloads.Rules, 1)
+		assert.Equal(t, "etcd-rule", opts.UserWorkloads.Rules[0].Name)
 	})
 
-	t.Run("skips hypershift resources when the cluster ID is unknown", func(t *testing.T) {
+	t.Run("skips HCP scrapeConfigs but delivers HCP rules when the cluster ID is unknown", func(t *testing.T) {
 		t.Parallel()
 
 		configResources := []client.Object{
@@ -127,7 +129,8 @@ func TestBuildHypershiftResources(t *testing.T) {
 		o.buildHypershiftResources(opts, "", configResources)
 
 		assert.Empty(t, opts.UserWorkloads.ScrapeConfigs)
-		assert.Empty(t, opts.UserWorkloads.Rules)
+		require.Len(t, opts.UserWorkloads.Rules, 1)
+		assert.Equal(t, "etcd-rule", opts.UserWorkloads.Rules[0].Name)
 	})
 }
 

@@ -23,14 +23,19 @@ func (o *OptionsBuilder) buildHypershiftResources(opts *Options, clusterID strin
 	etcdRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](configResources, config.EtcdHcpUserWorkloadPrometheusMatchLabels)
 	apiserverRules := common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](configResources, config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
 
+	// Rules are delivered independently of the scrapeConfigs: they are evaluated on the spoke and the
+	// endpoint-monitoring-operator derives the metrics kept by the HCP ServiceMonitors from them.
+	opts.UserWorkloads.Rules = append(opts.UserWorkloads.Rules, etcdRules...)
+	opts.UserWorkloads.Rules = append(opts.UserWorkloads.Rules, apiserverRules...)
+
 	if len(etcdScrapeConfigs) == 0 && len(apiserverScrapeConfigs) == 0 {
-		o.Logger.V(1).Info("no HCP scrapeConfigs found in configuration resources, skipping hypershift resources")
+		o.Logger.V(1).Info("no HCP scrapeConfigs found in configuration resources, skipping HCP scrapeConfigs")
 		return
 	}
 
 	// Without the cluster ID, the federation filter below would drop every HCP series.
 	if clusterID == "" {
-		o.Logger.Info("managed cluster has no cluster ID, skipping hypershift resources")
+		o.Logger.Info("managed cluster has no cluster ID, skipping HCP scrapeConfigs")
 		return
 	}
 
@@ -64,8 +69,6 @@ func (o *OptionsBuilder) buildHypershiftResources(opts *Options, clusterID strin
 	}
 
 	opts.UserWorkloads.ScrapeConfigs = append(opts.UserWorkloads.ScrapeConfigs, hcpScrapeConfigs...)
-	opts.UserWorkloads.Rules = append(opts.UserWorkloads.Rules, etcdRules...)
-	opts.UserWorkloads.Rules = append(opts.UserWorkloads.Rules, apiserverRules...)
 }
 
 // dropHCPSourceLabel returns copies of the scrapeConfigs that drop the HCP source marker from scraped
