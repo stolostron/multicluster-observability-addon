@@ -32,9 +32,11 @@ import (
 )
 
 const (
-	crdResourceName       = "customresourcedefinitions"
-	mcoaObsAPIRouteName   = "mcoa-observatorium-api"
-	remoteWritePathSuffix = "/api/metrics/v1/default/api/v1/receive"
+	// Namespaces with this label have their PrometheusRules loaded by the OpenShift platform Prometheus.
+	clusterMonitoringLabel = "openshift.io/cluster-monitoring"
+	crdResourceName        = "customresourcedefinitions"
+	mcoaObsAPIRouteName    = "mcoa-observatorium-api"
+	remoteWritePathSuffix  = "/api/metrics/v1/default/api/v1/receive"
 )
 
 var (
@@ -123,6 +125,9 @@ func (o *OptionsBuilder) Build(ctx context.Context, mcAddon *addonapiv1beta1.Man
 			o.Logger.V(2).Info("No scrape configs found for platform metrics")
 		}
 		ret.Platform.Rules = common.FilterResourcesByLabelSelector[*prometheusv1.PrometheusRule](configResources, config.PlatformPrometheusMatchLabels)
+		if ret.IsHub && isOpenShiftVendor {
+			ret.Platform.Rules = o.dropRulesEvaluatedByHubPlatformPrometheus(ctx, ret.Platform.Rules)
+		}
 		if len(ret.Platform.Rules) == 0 {
 			o.Logger.V(2).Info("No rules found for platform metrics")
 		}
@@ -1077,4 +1082,38 @@ func extractCRDEstablishedTime(feedbackValues []workv1.FeedbackValue) string {
 		}
 	}
 	return ""
+}
+
+// dropRulesEvaluatedByHubPlatformPrometheus removes, for the hub's own managed cluster, the platform
+// rules that the hub platform Prometheus already evaluates from the hub templates: it loads every
+// PrometheusRule of the namespaces labeled openshift.io/cluster-monitoring=true, including the
+// templates MCOA copies to managed clusters. Deploying the copy as well would evaluate each rule
+// twice. The copy is identical to the template apart from the guardrails, which do not apply to the
+// template anyway. Only platform rules are concerned: user workload rules are evaluated by the user
+// workload monitoring Prometheus, not by the platform one.
+// TODO: remove once the platform Prometheus can be told to ignore the templates (ACM-53176).
+func (o *OptionsBuilder) dropRulesEvaluatedByHubPlatformPrometheus(ctx context.Context, rules []*prometheusv1.PrometheusRule) []*prometheusv1.PrometheusRule {
+	evaluated := make(map[string]bool)
+	isEvaluated := func(namespace string) bool {
+		if v, ok := evaluated[namespace]; ok {
+			return v
+		}
+		ns := &corev1.Namespace{}
+		if err := o.Client.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
+			// Deploying the copy is the safe default: worst case the rule is evaluated twice.
+			o.Logger.V(1).Info("cannot check if the hub platform Prometheus evaluates the rules of the namespace, deploying them", "namespace", namespace, "error", err.Error())
+			evaluated[namespace] = false
+			return false
+		}
+		evaluated[namespace] = ns.Labels[clusterMonitoringLabel] == "true"
+		return evaluated[namespace]
+	}
+
+	return slices.DeleteFunc(rules, func(rule *prometheusv1.PrometheusRule) bool {
+		if !isEvaluated(rule.Namespace) {
+			return false
+		}
+		o.Logger.V(2).Info("not deploying platform rule to the hub, already evaluated from its template by the hub platform Prometheus", "namespace", rule.Namespace, "name", rule.Name)
+		return true
+	})
 }

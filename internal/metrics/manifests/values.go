@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 
+	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/handlers"
+	"github.com/stolostron/multicluster-observability-addon/internal/metrics/validation"
 	"github.com/stolostron/multicluster-observability-addon/pkg/util"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -268,7 +270,7 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 
 	// Build rules
 	for _, rule := range opts.Platform.Rules {
-		ruleJson, err := json.Marshal(rule.Spec)
+		ruleJson, err := json.Marshal(guardedRuleSpec(rule))
 		if err != nil {
 			return ret, err
 		}
@@ -282,7 +284,7 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 	}
 
 	for _, rule := range opts.UserWorkloads.Rules {
-		ruleJson, err := json.Marshal(rule.Spec)
+		ruleJson, err := json.Marshal(guardedRuleSpec(rule))
 		if err != nil {
 			return ret, err
 		}
@@ -301,7 +303,7 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 	}
 
 	for _, rule := range opts.UserWorkloads.COORules {
-		ruleJson, err := json.Marshal(rule.Spec)
+		ruleJson, err := json.Marshal(guardedCOORuleSpec(rule))
 		if err != nil {
 			return ret, err
 		}
@@ -615,4 +617,20 @@ func configureAgentForNonOCP(agent *cooprometheusv1alpha1.PrometheusAgent) {
 	if idxToRemove != -1 {
 		agent.Spec.Volumes = slices.Delete(agent.Spec.Volumes, idxToRemove, idxToRemove+1)
 	}
+}
+
+// guardedRuleSpec returns the spec to deploy for rule: user-defined rules get the evaluation
+// interval and series limit guardrails enforced, MCO defaults are deployed as-is.
+func guardedRuleSpec(rule *prometheusv1.PrometheusRule) prometheusv1.PrometheusRuleSpec {
+	if validation.IsMCOManaged(rule) {
+		return rule.Spec
+	}
+	return validation.EnforcePrometheusRuleGuardrails(rule.Spec)
+}
+
+func guardedCOORuleSpec(rule *cooprometheusv1.PrometheusRule) cooprometheusv1.PrometheusRuleSpec {
+	if validation.IsMCOManaged(rule) {
+		return rule.Spec
+	}
+	return validation.EnforceCOOPrometheusRuleGuardrails(rule.Spec)
 }

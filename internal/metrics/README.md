@@ -170,3 +170,18 @@ sequenceDiagram
     AddonManager->>ManifestWork: Re-enables deployCOOResources (restores prometheus-operator)
     EndpointOp->>ManagedCluster: Re-applies full CRD schemas
 ```
+
+---
+
+## PrometheusRule Guardrails
+
+On OpenShift managed clusters, platform rules are evaluated by the cluster's own platform Prometheus (`openshift-monitoring/k8s`), and a single hub rule is deployed to every cluster of its placement. To keep a careless rule from degrading monitoring fleet-wide, MCOA enforces the following on user-defined `PrometheusRules` (both `monitoring.coreos.com` and `monitoring.rhobs`) when building the managed cluster manifests:
+
+- **Minimum evaluation interval**: a group `interval` below 30s (the OpenShift platform default) is raised to 30s. Groups without an interval inherit the Prometheus default and are left untouched.
+- **Series limit**: every group gets a `limit` of at most 10000. An unset limit is defaulted to 10000, a lower limit is kept, a higher or unlimited (`0`) limit is lowered to 10000. A recording rule producing more series (or an alerting rule more alerts) fails its evaluation on the managed cluster instead of overloading Prometheus, which fires the `PrometheusRuleFailures` alert there.
+
+Rules are clamped rather than dropped, so they keep running. The hub resource is left unchanged: the enforced values are only visible on the managed cluster copies. Default rules controlled by MCO are exempt: they are vetted, and some of their recording rules scale with the cluster size and would break under a fixed limit.
+
+### Hub Limitation
+
+The hub install namespace is labeled `openshift.io/cluster-monitoring=true`, so the hub's platform Prometheus loads the rule templates themselves and evaluates them as written, without guardrails. For the hub's own managed cluster, MCOA therefore does not deploy the platform rule copies when the template namespace carries that label, to avoid evaluating each rule twice (the copy would be identical apart from the guardrails). If the namespace labels cannot be read, the copies are deployed. User workload rules are still deployed, as they are evaluated by the user workload monitoring Prometheus. A proper fix requires the platform Prometheus to support ignoring the templates (ACM-53176).
