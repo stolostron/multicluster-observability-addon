@@ -1228,22 +1228,6 @@ func newHCPConfigResources(ns string) []client.Object {
 	}
 }
 
-func extractMetricsFilterFromServiceMonitor(sm *prometheusv1.ServiceMonitor) []string {
-	for _, relabel := range sm.Spec.Endpoints[0].MetricRelabelConfigs {
-		if relabel.Action != "keep" {
-			continue
-		}
-
-		if relabel.SourceLabels[0] != "__name__" {
-			continue
-		}
-
-		return strings.Split(strings.Trim(relabel.Regex, "()"), "|")
-	}
-
-	return []string{}
-}
-
 // TestBuildOptions_HostedTLSHubReadError verifies that Build() propagates non-NotFound
 // errors when reading the ocm-tls-profile ConfigMap from the hub API in hosted mode.
 func TestBuildOptions_HostedTLSHubReadError(t *testing.T) {
@@ -1262,7 +1246,6 @@ func TestBuildOptions_HostedTLSHubReadError(t *testing.T) {
 	require.NoError(t, prometheusv1.AddToScheme(scheme))
 	require.NoError(t, clusterv1.Install(scheme))
 	require.NoError(t, addonapiv1beta1.Install(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
 	require.NoError(t, workv1.Install(scheme))
 
 	platformAgent := &cooprometheusv1alpha1.PrometheusAgent{
