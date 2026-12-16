@@ -12,9 +12,12 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/handlers"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/manifests"
+	"github.com/stolostron/multicluster-observability-addon/internal/metrics/validation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 func TestBuildValues(t *testing.T) {
@@ -218,6 +221,44 @@ func TestBuildValues(t *testing.T) {
 				assert.Equal(t, "monitoring.coreos.com/v1", values.UserWorkload.Rules[0].APIVersion)
 				assert.Equal(t, "rhobs-a", values.UserWorkload.Rules[1].Name)
 				assert.Equal(t, "monitoring.rhobs/v1", values.UserWorkload.Rules[1].APIVersion)
+			},
+		},
+		"with rule guardrails": {
+			Options: handlers.Options{
+				Platform: handlers.Collector{
+					Rules: []*prometheusv1.PrometheusRule{
+						newGuardedRule("user", nil),
+						newGuardedRule("mco-default", []metav1.OwnerReference{{Kind: "MultiClusterObservability", Name: "observability", Controller: ptr.To(true)}}),
+					},
+				},
+				UserWorkloads: handlers.Collector{
+					COORules: []*cooprometheusv1.PrometheusRule{{
+						Name: "coo-user",
+						Spec: cooprometheusv1.PrometheusRuleSpec{Groups: []cooprometheusv1.RuleGroup{{
+							Name:     "g",
+							Interval: ptr.To(cooprometheusv1.Duration("5s")),
+						}}},
+					}},
+				},
+			},
+			Expect: func(t *testing.T, values *manifests.MetricsValues) {
+				require.Len(t, values.Platform.Rules, 2)
+
+				var user prometheusv1.PrometheusRuleSpec
+				require.NoError(t, json.Unmarshal([]byte(values.Platform.Rules[0].Data), &user))
+				assert.Equal(t, prometheusv1.Duration("30s"), *user.Groups[0].Interval, "user rule interval is clamped")
+				assert.Equal(t, validation.MaxRuleGroupLimit, *user.Groups[0].Limit, "user rule limit is capped")
+
+				var mco prometheusv1.PrometheusRuleSpec
+				require.NoError(t, json.Unmarshal([]byte(values.Platform.Rules[1].Data), &mco))
+				assert.Equal(t, prometheusv1.Duration("10s"), *mco.Groups[0].Interval, "MCO defaults are deployed as-is")
+				assert.Nil(t, mco.Groups[0].Limit)
+
+				require.Len(t, values.UserWorkload.Rules, 1)
+				var coo cooprometheusv1.PrometheusRuleSpec
+				require.NoError(t, json.Unmarshal([]byte(values.UserWorkload.Rules[0].Data), &coo))
+				assert.Equal(t, cooprometheusv1.Duration("30s"), *coo.Groups[0].Interval)
+				assert.Equal(t, validation.MaxRuleGroupLimit, *coo.Groups[0].Limit)
 			},
 		},
 		"with user workload service monitors": {
@@ -457,6 +498,18 @@ func newRule(name string) *prometheusv1.PrometheusRule {
 	return &prometheusv1.PrometheusRule{
 		APIVersion: "monitoring.coreos.com/v1",
 		Name:       name,
+	}
+}
+
+func newGuardedRule(name string, owners []metav1.OwnerReference) *prometheusv1.PrometheusRule {
+	return &prometheusv1.PrometheusRule{
+		APIVersion:      "monitoring.coreos.com/v1",
+		Name:            name,
+		OwnerReferences: owners,
+		Spec: prometheusv1.PrometheusRuleSpec{Groups: []prometheusv1.RuleGroup{{
+			Name:     "g",
+			Interval: ptr.To(prometheusv1.Duration("10s")),
+		}}},
 	}
 }
 

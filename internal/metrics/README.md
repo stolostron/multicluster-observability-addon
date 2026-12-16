@@ -170,3 +170,65 @@ sequenceDiagram
     AddonManager->>ManifestWork: Re-enables deployCOOResources (restores prometheus-operator)
     EndpointOp->>ManagedCluster: Re-applies full CRD schemas
 ```
+
+---
+
+## Configuration Validation
+
+MCOA validates the metrics configuration resources of the hub (`monitoring.rhobs` `ScrapeConfigs` and `monitoring.coreos.com` `PrometheusRules` in the hub install namespace, with a metrics collector component label) and reports problems as events on the resources, so that mistakes are visible on the hub instead of only on the managed clusters.
+
+### Flag or Enforce
+
+- **Flagged**: every problem is reported, and the resource is still deployed as written. A misconfigured standard `ScrapeConfig` only breaks its own scrape job on the managed clusters.
+- **Enforced**: only where the platform's safety is at stake (the [PrometheusRule guardrails](#prometheusrule-guardrails)) or where MCOA cannot render the configuration at all: a raw `ScrapeConfig` (`observability.open-cluster-management.io/resolution-strategy: raw`) targeting COO monitoring stacks or non-OpenShift clusters is transpiled by MCOA into remote write relabelings. With an invalid `match[]` selector it cannot be transpiled, so it is not deployed to those clusters, instead of failing the manifests of every cluster it targets.
+
+### Checks
+
+| Resource | Spec Field | Check | Reason |
+|----------|------------|-------|--------|
+| `ScrapeConfig` | `spec.scrapeTimeout` | Not greater than `spec.scrapeInterval` | `TimeoutExceedsInterval` |
+| `ScrapeConfig` | `spec.relabelings[]`, `spec.metricRelabelings[]` | Regex syntax, labels and action requirements | `InvalidRelabelRegex`, `InvalidRelabelConfig` |
+| `ScrapeConfig` | `spec.params["match[]"]` | PromQL metric selector syntax | `InvalidMetricSelector` |
+| `ScrapeConfig` | `spec.staticConfigs[]` | Targets, label names and values | `InvalidTarget`, `InvalidLabelName`, `InvalidLabelValue` |
+| `PrometheusRule` | `spec.groups[].rules[]` | `rulefmt` validation (PromQL, durations, alert/record presence, labels). Mostly a backstop: the hub admission webhooks already reject these. | `MalformedRuleSpec`, `InvalidRule` |
+| `PrometheusRule` | `spec.groups[].interval` | Guardrail: below 30s (user-defined rules only) | `EvaluationIntervalTooShort` |
+| `PrometheusRule` | `spec.groups[].limit` | Guardrail: above 10000 or `0` (user-defined rules only) | `RuleLimitTooHigh` |
+
+Durations and relabel actions of `ScrapeConfigs` are already enforced by the CRD schema.
+
+### Reporting
+
+- **Events**: a `Warning` event on the resource when it is invalid, with the first problem as reason and all problems in the message, and a `Normal` `ConfigurationValid` event when it becomes valid again. Resources are evaluated once per spec change, independently of the number of managed clusters, and invalid resources are re-evaluated hourly so that the warning outlives the event TTL. Repeated identical events are aggregated into a count on the same event.
+- **Logs**: the transitions (invalid, valid again) are logged by the addon manager.
+- **Metric**: `mcoa_config_validation_resources{group, resource, result}` counts the resources by validation result, to alert on invalid configurations fleet-wide.
+
+Events are not a current-state signal: they expire and a past warning stays visible until then, even once the resource is fixed.
+
+### Example
+
+```bash
+oc describe scrapeconfig custom-app-metrics -n open-cluster-management-observability
+```
+
+```
+Events:
+  Type     Reason               From                              Message
+  ----     ------               ----                              -------
+  Warning  InvalidRelabelRegex  multicluster-observability-addon  spec.metricRelabelings[0].regex: invalid regex "[a-z": error parsing regexp: missing closing ]: `[a-z)$`
+  Normal   ConfigurationValid   multicluster-observability-addon  Configuration is valid
+```
+
+---
+
+## PrometheusRule Guardrails
+
+On OpenShift managed clusters, platform rules are evaluated by the cluster's own platform Prometheus (`openshift-monitoring/k8s`), and a single hub rule is deployed to every cluster of its placement. To keep a careless rule from degrading monitoring fleet-wide, MCOA enforces the following on user-defined `PrometheusRules` (both `monitoring.coreos.com` and `monitoring.rhobs`) when building the managed cluster manifests:
+
+- **Minimum evaluation interval**: a group `interval` below 30s (the OpenShift platform default) is raised to 30s. Groups without an interval inherit the Prometheus default and are left untouched.
+- **Series limit**: every group gets a `limit` of at most 10000. An unset limit is defaulted to 10000, a lower limit is kept, a higher or unlimited (`0`) limit is lowered to 10000. A recording rule producing more series (or an alerting rule more alerts) fails its evaluation on the managed cluster instead of overloading Prometheus, which fires the `PrometheusRuleFailures` alert there.
+
+Rules are clamped rather than dropped, so they keep running. The hub resource is left unchanged: the enforced values are visible on the managed cluster copies and reported as a `Warning` event on the hub resource (see [Configuration Validation](#configuration-validation)). Default rules controlled by MCO are exempt: they are vetted, and some of their recording rules scale with the cluster size and would break under a fixed limit.
+
+### Hub Limitation
+
+The hub install namespace is labeled `openshift.io/cluster-monitoring=true`, so the hub's platform Prometheus loads the rule templates themselves and evaluates them as written, without guardrails. For the hub's own managed cluster, MCOA therefore does not deploy the platform rule copies when the template namespace carries that label, to avoid evaluating each rule twice (the copy would be identical apart from the guardrails). If the namespace labels cannot be read, the copies are deployed. User workload rules are still deployed, as they are evaluated by the user workload monitoring Prometheus. A proper fix requires the platform Prometheus to support ignoring the templates (ACM-53176).
