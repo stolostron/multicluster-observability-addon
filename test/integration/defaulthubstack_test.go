@@ -51,7 +51,7 @@ func startDefaultHubStackManager(ctx context.Context, t *testing.T, testEnv *Tes
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, defaulthubstack.SetupWithManager(mgr, testLogger))
+	require.NoError(t, defaulthubstack.SetupWithManager(mgr))
 
 	mgrCtx, cancelMgr := context.WithCancel(ctx)
 	mgrErrCh := make(chan error, 1)

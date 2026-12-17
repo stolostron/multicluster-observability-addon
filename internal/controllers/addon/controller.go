@@ -98,6 +98,7 @@ func NewAddonManager(ctx context.Context, kubeConfig *rest.Config, scheme *runti
 
 	mcoaAgentAddon, err := addonfactory.NewAgentAddonFactory(addoncfg.Name, addon.FS, "manifests/charts/mcoa").
 		WithConfigGVRs(configGVRs...).
+		//nolint:contextcheck // AddonHealthCheckerFunc interface does not accept context; prober runs asynchronously across process lifecycle
 		WithAgentHealthProber(addon.HealthProber(getter, agentLogger)).
 		WithGetValuesFuncs(addonConfigValuesFn, addonhelm.GetValuesFunc(ctx, k8sClient, getter, agentLogger)).
 		WithAgentRegistrationOption(registrationOption).

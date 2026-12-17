@@ -86,6 +86,7 @@ func SetupWithManager(mgr ctrl.Manager, logger logr.Logger) error {
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("resourcecreator").
 		For(&addonv1beta1.AddOnDeploymentConfig{}, builder.WithPredicates(mcoaAODCPredicate)).
 		// Trigger reconciliations due to changes in Placements
 		Watches(&addonv1beta1.ClusterManagementAddOn{}, r.enqueueAODC(), cmaoPredicate).
@@ -112,7 +113,8 @@ type ResourceCreatorReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.11.0/pkg/reconcile
 func (r *ResourceCreatorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	r.Log.V(2).Info("reconciliation triggered", "request", req.String())
+	log := ctrl.LoggerFrom(ctx)
+	log.V(2).Info("reconciliation triggered")
 
 	// Fetch the AddOnDeploymentConfig instance and transform it into the Options struct
 	key := client.ObjectKey{Namespace: req.Namespace, Name: req.Name}
@@ -137,7 +139,7 @@ func (r *ResourceCreatorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// applied here. All override resolution happens per cluster, at render
 	// time (see GetImageOverrides and ApplyToPrometheusAgent).
 	objs := []common.DefaultConfig{}
-	images, err := mconfig.GetImageOverrides(ctx, r.Client, nil, nil, r.Log)
+	images, err := mconfig.GetImageOverrides(ctx, r.Client, nil, nil, log)
 	if err != nil && !errors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("failed to get image overrides: %w", err)
 	}
@@ -146,7 +148,7 @@ func (r *ResourceCreatorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		Client:             r.Client,
 		CMAO:               cmao,
 		AddonOptions:       opts,
-		Logger:             r.Log,
+		Logger:             log,
 		KubeRBACProxyImage: images.KubeRBACProxy,
 		PrometheusImage:    images.Prometheus,
 	}
@@ -160,12 +162,12 @@ func (r *ResourceCreatorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// Reconcile right-sizing resources (hub-wide concern).
 	// ConfigMap resources are created/updated/deleted here, not per-cluster in handler.go,
 	// to avoid race conditions from concurrent Build() calls.
-	rsBuilder := &rshandlers.OptionsBuilder{Client: r.Client, Logger: r.Log.WithName("rightsizing")}
+	rsBuilder := &rshandlers.OptionsBuilder{Client: r.Client, Logger: log.WithName("rightsizing")}
 	if err := rsBuilder.ReconcileRSResources(ctx, opts); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to reconcile right-sizing resources: %w", err)
 	}
 
-	if err := common.EnsureAddonConfig(ctx, r.Log, r.Client, objs); err != nil {
+	if err := common.EnsureAddonConfig(ctx, log, r.Client, objs); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to patch default configs of the clustermanageraddon: %w", err)
 	}
 
@@ -177,7 +179,7 @@ func (r *ResourceCreatorReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// Deletes owned PrometheusAgents whose placement-ref annotation no longer references any
 	// placement declared on the CMAO. Agents referencing multiple placements are kept as long as
 	// at least one of them still exists.
-	if err := common.DeleteOrphanResources(ctx, r.Log, r.Client, cmao, &cooprometheusv1alpha1.PrometheusAgentList{}); err != nil {
+	if err := common.DeleteOrphanResources(ctx, log, r.Client, cmao, &cooprometheusv1alpha1.PrometheusAgentList{}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to clean orphan resources: %w", err)
 	}
 
@@ -240,7 +242,7 @@ func (r *ResourceCreatorReconciler) enqueueForMCOControlledResources() handler.E
 			}
 			gv, err := schema.ParseGroupVersion(owner.APIVersion)
 			if err != nil {
-				r.Log.V(1).Info("failed to parse group version", "err", err)
+				r.Log.V(1).Info("failed to parse group version", "error", err)
 				continue
 			}
 			if owner.Kind != "MultiClusterObservability" || gv.Group != "observability.open-cluster-management.io" {

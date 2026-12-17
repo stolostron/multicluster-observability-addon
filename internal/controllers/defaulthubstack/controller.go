@@ -55,7 +55,6 @@ var mcoaAODCPredicate = predicate.And(
 type DefaultHubStackReconciler struct {
 	client.Client
 	APIReader   client.Reader
-	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	ctrl        controller.Controller
 	cache       cache.Cache
@@ -75,11 +74,10 @@ func (r *DefaultHubStackReconciler) enqueueAODC() handler.EventHandler {
 	})
 }
 
-func SetupWithManager(mgr ctrl.Manager, logger logr.Logger) error {
+func SetupWithManager(mgr ctrl.Manager) error {
 	r := &DefaultHubStackReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
-		Log:       logger.WithName("coo-hub"),
 		Scheme:    mgr.GetScheme(),
 		cache:     mgr.GetCache(),
 		mapper:    mgr.GetRESTMapper(),
@@ -100,7 +98,8 @@ func SetupWithManager(mgr ctrl.Manager, logger logr.Logger) error {
 }
 
 func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	r.Log.V(2).Info("reconciliation triggered")
+	log := ctrl.LoggerFrom(ctx)
+	log.V(2).Info("reconciliation triggered")
 
 	var opts addon.Options
 	aodc := &addonv1beta1.AddOnDeploymentConfig{}
@@ -108,7 +107,7 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		if !errors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("failed to get AddOnDeploymentConfig: %w", err)
 		}
-		r.Log.Info("AddOnDeploymentConfig not found, reconciling with empty options to clean up hub resources")
+		log.Info("AddOnDeploymentConfig not found, reconciling with empty options to clean up hub resources")
 	} else {
 		var buildErr error
 		opts, buildErr = addon.BuildOptions(aodc)
@@ -123,7 +122,7 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	}
 	hasCardinalityRules := chandlers.HasCardinalityRules(ctx, reader)
 
-	canManageCOO, err := chandlers.CanManageCOOOnTheHub(ctx, r.Client, r.Log)
+	canManageCOO, err := chandlers.CanManageCOOOnTheHub(ctx, r.Client, log)
 	if err != nil {
 		if stderrors.Is(err, addoncfg.ErrInvalidSubscriptionChannel) {
 			return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("failed to check COO installation: %w", err))
@@ -139,18 +138,18 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	hubReconciler := &cooresource.HubResourceReconciler{
 		Client:    r.Client,
 		APIReader: reader,
-		Logger:    r.Log,
+		Logger:    log,
 		Opts:      opts,
 	}
 	if err := hubReconciler.Reconcile(ctx, hasCardinalityRules, canManageCOO); err != nil {
 		if stderrors.Is(err, cooresource.ErrPersesAPINotReady) {
-			r.logPersesWait(err.Error())
+			r.logPersesWait(log, err.Error())
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to reconcile COO hub resources: %w", err)
 	}
 	// The hub reconciler checks the Perses API only while a feature uses Perses.
-	r.endPersesWait(features.PersesEnabled)
+	r.endPersesWait(log, features.PersesEnabled)
 
 	allWatchesBound := r.registerDynamicWatches(ctx, features)
 	if !allWatchesBound {
@@ -162,23 +161,23 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 
 // logPersesWait logs a wait for the Perses API at the default verbosity when it
 // starts or its reason changes, and at V(1) while the reason stays the same.
-func (r *DefaultHubStackReconciler) logPersesWait(reason string) {
+func (r *DefaultHubStackReconciler) logPersesWait(log logr.Logger, reason string) {
 	r.mu.Lock()
 	changed := r.persesWait != reason
 	r.persesWait = reason
 	r.mu.Unlock()
 
 	if changed {
-		r.Log.Info("waiting for Perses API", "reason", reason)
+		log.Info("waiting for Perses API", "reason", reason)
 		return
 	}
-	r.Log.V(1).Info("waiting for Perses API", "reason", reason)
+	log.V(1).Info("waiting for Perses API", "reason", reason)
 }
 
 // endPersesWait logs once when the hub stack stops waiting for the Perses API:
 // either the API is ready, or no enabled feature uses Perses any more. Reconcile
 // calls it only after a successful pass, so a reconcile error keeps the wait open.
-func (r *DefaultHubStackReconciler) endPersesWait(apiReady bool) {
+func (r *DefaultHubStackReconciler) endPersesWait(log logr.Logger, apiReady bool) {
 	r.mu.Lock()
 	waited := r.persesWait != ""
 	r.persesWait = ""
@@ -188,13 +187,14 @@ func (r *DefaultHubStackReconciler) endPersesWait(apiReady bool) {
 		return
 	}
 	if apiReady {
-		r.Log.Info("finished waiting for Perses API")
+		log.Info("finished waiting for Perses API")
 		return
 	}
-	r.Log.Info("stopped waiting for Perses API", "reason", "no enabled feature uses Perses")
+	log.Info("stopped waiting for Perses API", "reason", "no enabled feature uses Perses")
 }
 
 func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, features cooresource.HubStackFeatures) bool {
+	log := ctrl.LoggerFrom(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -244,7 +244,7 @@ func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, 
 		}
 
 		if _, err := r.mapper.RESTMapping(w.gvk.GroupKind(), w.gvk.Version); err != nil {
-			r.Log.V(2).Info("CRD not yet available", "kind", w.gvk.Kind)
+			log.V(2).Info("CRD not yet available", "kind", w.gvk.Kind)
 			if w.required {
 				allBound = false
 			}
@@ -264,7 +264,7 @@ func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, 
 		_, err := r.cache.GetInformer(informerCtx, w.obj)
 		cancel()
 		if err != nil {
-			r.Log.Error(err, "failed to get informer for dynamic watch", "kind", w.gvk.Kind)
+			log.Error(err, "failed to get informer for dynamic watch", "kind", w.gvk.Kind)
 			if w.required {
 				allBound = false
 			}
@@ -272,7 +272,7 @@ func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, 
 		}
 
 		if err := r.ctrl.Watch(source.Kind(r.cache, w.obj, enqueue, w.pred)); err != nil {
-			r.Log.Error(err, "failed to register dynamic watch", "kind", w.gvk.Kind)
+			log.Error(err, "failed to register dynamic watch", "kind", w.gvk.Kind)
 			if w.required {
 				allBound = false
 			}
@@ -280,7 +280,7 @@ func (r *DefaultHubStackReconciler) registerDynamicWatches(ctx context.Context, 
 		}
 
 		r.watchedGVKs[w.gvk] = true
-		r.Log.Info("registered dynamic watch", "kind", w.gvk.Kind)
+		log.Info("registered dynamic watch", "kind", w.gvk.Kind)
 	}
 
 	return allBound
