@@ -3,12 +3,12 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/go-logr/logr"
 	operatorv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon/common"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -71,41 +71,42 @@ func findCOOSubscription(ctx context.Context, k8s client.Reader) (*operatorv1alp
 	return candidate, nil
 }
 
-const thanosRulerCustomRulesName = "thanos-ruler-custom-rules"
+// metricsInspectorConfigMapName is the ConfigMap that MCO deploys and removes
+// together with the observability-metrics-inspector Deployment. It is used as
+// the presence marker because, unlike the Deployment, its name never carries an
+// operand prefix, and MCOA can already read ConfigMaps on the hub.
+const metricsInspectorConfigMapName = "observability-metrics-inspector-config"
 
-// HasCardinalityRules reports whether the cardinality recording rules ConfigMap is present.
-// Callers must only invoke this for hub clusters, since the ConfigMap only exists there.
-func HasCardinalityRules(ctx context.Context, k8s client.Reader) bool {
-	cm, err := common.GetConfigMap(ctx, k8s, addoncfg.InstallNamespace, thanosRulerCustomRulesName)
-	if err != nil {
-		return false
+// IsMetricsInspectorDeployed reports whether the metrics inspector, which
+// produces the cardinality and Thanos bucket metrics, is deployed on the hub.
+// Callers must only invoke this for hub clusters.
+func IsMetricsInspectorDeployed(ctx context.Context, k8s client.Reader) (bool, error) {
+	if _, err := common.GetConfigMap(ctx, k8s, addoncfg.InstallNamespace, metricsInspectorConfigMapName); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get metrics inspector ConfigMap %s/%s: %w", addoncfg.InstallNamespace, metricsInspectorConfigMapName, err)
 	}
-
-	rulesData, ok := cm.Data["custom_rules.yaml"]
-	if !ok {
-		return false
-	}
-
-	return strings.Contains(rulesData, "cluster:cardinality")
+	return true, nil
 }
 
-func CardinalityRulesConfigMapPredicate() predicate.Predicate {
+func MetricsInspectorConfigMapPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return isCardinalityRulesConfigMap(e.Object.GetNamespace(), e.Object.GetName())
+			return isMetricsInspectorConfigMap(e.Object.GetNamespace(), e.Object.GetName())
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return isCardinalityRulesConfigMap(e.ObjectNew.GetNamespace(), e.ObjectNew.GetName())
+			return false
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
-			return isCardinalityRulesConfigMap(e.Object.GetNamespace(), e.Object.GetName())
+			return isMetricsInspectorConfigMap(e.Object.GetNamespace(), e.Object.GetName())
 		},
 		GenericFunc: func(e event.GenericEvent) bool { return false },
 	}
 }
 
-func isCardinalityRulesConfigMap(namespace, name string) bool {
-	return namespace == addoncfg.InstallNamespace && name == thanosRulerCustomRulesName
+func isMetricsInspectorConfigMap(namespace, name string) bool {
+	return namespace == addoncfg.InstallNamespace && name == metricsInspectorConfigMapName
 }
 
 func isCooSubscription(obj client.Object) bool {

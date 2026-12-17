@@ -144,7 +144,7 @@ func (r *HubResourceReconciler) readerFor(obj client.Object) client.Reader {
 	}
 }
 
-func (r *HubResourceReconciler) Reconcile(ctx context.Context, hasCardinalityRules, canManageCOO bool) error {
+func (r *HubResourceReconciler) Reconcile(ctx context.Context, metricsInspectorDeployed, canManageCOO bool) error {
 	features := EvaluateHubStackFeatures(r.Opts)
 	cooNeeded := features.PersesEnabled && canManageCOO
 
@@ -164,7 +164,7 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, hasCardinalityRul
 	// cannot take yet. The rest of the pass still runs, and the wait is
 	// returned at the end. Any other error stops the pass at once.
 	var wait error
-	if err := r.reconcileDashboards(ctx, features.PersesEnabled, hasCardinalityRules, features.IncidentDetectionEnabled); err != nil {
+	if err := r.reconcileDashboards(ctx, features.PersesEnabled, metricsInspectorDeployed, features.IncidentDetectionEnabled); err != nil {
 		if !stderrors.Is(err, ErrPersesAPINotReady) {
 			return fmt.Errorf("failed to reconcile dashboards: %w", err)
 		}
@@ -556,8 +556,8 @@ func (r *HubResourceReconciler) deleteIfManaged(ctx context.Context, obj client.
 // While Perses is enabled, it returns an error wrapping ErrPersesAPINotReady
 // when the dashboard writes have to wait. The orphan cleanup still runs then,
 // unless the dashboard CRD is missing or being deleted.
-func (r *HubResourceReconciler) reconcileDashboards(ctx context.Context, persesEnabled, hasCardinalityRules, incidentDetectionEnabled bool) error {
-	desired := r.buildDesiredDashboards(hasCardinalityRules, incidentDetectionEnabled)
+func (r *HubResourceReconciler) reconcileDashboards(ctx context.Context, persesEnabled, metricsInspectorDeployed, incidentDetectionEnabled bool) error {
+	desired := r.buildDesiredDashboards(metricsInspectorDeployed, incidentDetectionEnabled)
 
 	// Collect all desired names before any write, so the cleanup never deletes
 	// a desired dashboard that this pass did not apply.
@@ -661,7 +661,7 @@ func allPossibleDashboardNames() map[string]struct{} {
 			buildACMPersesDashboards,
 			buildK8sPersesDashboards,
 			buildThanosPersesDashboards,
-			buildCardinalityPersesDashboards,
+			buildMetricsInspectorPersesDashboards,
 			buildIncidentDetectionPersesDashboards,
 			buildNamespaceRSPersesDashboards,
 			buildVMRSPersesDashboards,
@@ -687,7 +687,7 @@ func allPossibleDashboardNames() map[string]struct{} {
 	return knownDashboardNames
 }
 
-func (r *HubResourceReconciler) buildDesiredDashboards(hasCardinalityRules, incidentDetectionEnabled bool) []persesv1.PersesDashboard {
+func (r *HubResourceReconciler) buildDesiredDashboards(metricsInspectorDeployed, incidentDetectionEnabled bool) []persesv1.PersesDashboard {
 	var dashboards []persesv1.PersesDashboard
 
 	metricsUI := cmanifests.EnableUI(r.Opts.Platform.Metrics, true)
@@ -696,8 +696,9 @@ func (r *HubResourceReconciler) buildDesiredDashboards(hasCardinalityRules, inci
 		dashboards = r.appendDashboards(dashboards, "K8s", buildK8sPersesDashboards)
 		dashboards = r.appendDashboards(dashboards, "Thanos", buildThanosPersesDashboards)
 		dashboards = r.appendDashboards(dashboards, "virtualization", buildVirtualizationPersesDashboards)
-		if hasCardinalityRules {
-			dashboards = r.appendDashboards(dashboards, "cardinality", buildCardinalityPersesDashboards)
+		// These dashboards only query metrics produced by the metrics inspector.
+		if metricsInspectorDeployed {
+			dashboards = r.appendDashboards(dashboards, "metrics-inspector", buildMetricsInspectorPersesDashboards)
 		}
 	}
 
@@ -882,11 +883,12 @@ func buildK8sPersesDashboards() ([]persesv1.PersesDashboard, error) {
 	return result, nil
 }
 
-func buildCardinalityPersesDashboards() ([]persesv1.PersesDashboard, error) {
+func buildMetricsInspectorPersesDashboards() ([]persesv1.PersesDashboard, error) {
 	return buildFromBuilders([]dashboardBuilderFunc{
 		acm.BuildACMMetricsCardinalityOverview,
 		acm.BuildACMMetricsCardinalityCluster,
 		acm.BuildACMMetricsCardinalityName,
+		acm.BuildACMThanosBucket,
 	}, dsThanos, addoncfg.InstallNamespace)
 }
 

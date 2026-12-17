@@ -17,29 +17,39 @@ func BuildACMMetricsCardinalityName(project string, datasource string, _ string)
 		GetCardinalityNamespaceForNameVariable(datasource),
 		GetCardinalityPodForNameVariable(datasource),
 
-		// By Cluster for Metric
-		dashboard.AddPanelGroup("Metric Cardinality by Cluster",
-			panelgroup.PanelsPerLine(2),
+		AddCustomPanelGroupCollapsed("Dashboard Guide (Click to Expand)",
+			[]GridItem{
+				{X: 0, Y: 0, W: 24, H: 10},
+			},
+			panels.CardinalityNameGuide(),
+		),
+
+		// 15m estimates from the metrics inspector
+		AddCustomPanelGroup("Cluster Cardinality & Churn for $metric_name (15m Estimate)",
+			[]GridItem{
+				{X: 0, Y: 0, W: 24, H: 8},
+				{X: 0, Y: 8, W: 12, H: 10},
+				{X: 12, Y: 8, W: 12, H: 10},
+			},
 			panels.NameByClusterOverTime(datasource),
+			panels.NameClusterChurnOverTime(datasource),
 			panels.NameByClusterTable(datasource),
 		),
 
-		// By Namespace
-		dashboard.AddPanelGroup("Metric Cardinality by Namespace",
+		// Exact counts from Thanos storage
+		dashboard.AddPanelGroup("Namespace Cardinality in $cluster (Exact Count)",
 			panelgroup.PanelsPerLine(2),
 			panels.NameByNamespaceOverTime(datasource),
 			panels.NameByNamespaceTable(datasource),
 		),
 
-		// By Pod
-		dashboard.AddPanelGroup("Metric Cardinality by Pod",
+		dashboard.AddPanelGroup("Pod Cardinality in $namespace (Exact Count)",
 			panelgroup.PanelsPerLine(2),
 			panels.NameByPodOverTime(datasource),
 			panels.NameByPodTable(datasource),
 		),
 
-		// Raw Timeseries
-		dashboard.AddPanelGroup("Raw Timeseries",
+		dashboard.AddPanelGroup("Raw Time Series in Pod $pod",
 			panelgroup.PanelsPerLine(1),
 			panels.NameRawTimeseriesTable(datasource),
 		),

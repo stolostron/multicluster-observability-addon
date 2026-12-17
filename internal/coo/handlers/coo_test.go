@@ -309,19 +309,19 @@ func TestCanManageCOOOnTheHub_Error(t *testing.T) {
 	assert.ErrorContains(t, err, "failed to get cluster observability operator subscription: simulated API error")
 }
 
-func TestCardinalityRulesConfigMapPredicate(t *testing.T) {
-	pred := CardinalityRulesConfigMapPredicate()
+func TestMetricsInspectorConfigMapPredicate(t *testing.T) {
+	pred := MetricsInspectorConfigMapPredicate()
 
 	validCM := &corev1.ConfigMap{
-		Name:      thanosRulerCustomRulesName,
+		Name:      metricsInspectorConfigMapName,
 		Namespace: addoncfg.InstallNamespace,
 	}
 	wrongNameCM := &corev1.ConfigMap{
-		Name:      "other-rules",
+		Name:      "other-config",
 		Namespace: addoncfg.InstallNamespace,
 	}
 	wrongNamespaceCM := &corev1.ConfigMap{
-		Name:      thanosRulerCustomRulesName,
+		Name:      metricsInspectorConfigMapName,
 		Namespace: "other-namespace",
 	}
 
@@ -329,15 +329,80 @@ func TestCardinalityRulesConfigMapPredicate(t *testing.T) {
 	assert.False(t, pred.Create(event.CreateEvent{Object: wrongNameCM}))
 	assert.False(t, pred.Create(event.CreateEvent{Object: wrongNamespaceCM}))
 
-	assert.True(t, pred.Update(event.UpdateEvent{ObjectNew: validCM}))
-	assert.False(t, pred.Update(event.UpdateEvent{ObjectNew: wrongNameCM}))
-	assert.False(t, pred.Update(event.UpdateEvent{ObjectNew: wrongNamespaceCM}))
+	// Only the presence of the ConfigMap matters, so updates are ignored.
+	assert.False(t, pred.Update(event.UpdateEvent{ObjectOld: validCM, ObjectNew: validCM}))
 
 	assert.True(t, pred.Delete(event.DeleteEvent{Object: validCM}))
 	assert.False(t, pred.Delete(event.DeleteEvent{Object: wrongNameCM}))
 	assert.False(t, pred.Delete(event.DeleteEvent{Object: wrongNamespaceCM}))
 
 	assert.False(t, pred.Generic(event.GenericEvent{Object: validCM}))
+}
+
+type getErrorReader struct {
+	client.Reader
+	err error
+}
+
+func (e *getErrorReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return e.err
+}
+
+func TestIsMetricsInspectorDeployed(t *testing.T) {
+	tests := []struct {
+		name        string
+		reader      func() client.Reader
+		expected    bool
+		expectedErr string
+	}{
+		{
+			name: "ConfigMap present",
+			reader: func() client.Reader {
+				return fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{
+					Name:      metricsInspectorConfigMapName,
+					Namespace: addoncfg.InstallNamespace,
+				}).Build()
+			},
+			expected: true,
+		},
+		{
+			name: "ConfigMap absent",
+			reader: func() client.Reader {
+				return fake.NewClientBuilder().Build()
+			},
+			expected: false,
+		},
+		{
+			name: "ConfigMap in another namespace",
+			reader: func() client.Reader {
+				return fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{
+					Name:      metricsInspectorConfigMapName,
+					Namespace: "other-namespace",
+				}).Build()
+			},
+			expected: false,
+		},
+		{
+			name: "API error",
+			reader: func() client.Reader {
+				return &getErrorReader{err: errSimulatedAPI}
+			},
+			expected:    false,
+			expectedErr: "simulated API error",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deployed, err := IsMetricsInspectorDeployed(context.Background(), tc.reader())
+			if tc.expectedErr != "" {
+				require.ErrorContains(t, err, tc.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expected, deployed)
+		})
+	}
 }
 
 func TestCooSubscriptionPredicate(t *testing.T) {

@@ -76,7 +76,7 @@ func startDefaultHubStackManager(ctx context.Context, t *testing.T, testEnv *Tes
 // TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing verifies DefaultHubStackReconciler
 // against a real API server and controller-runtime Manager with ReaderFailOnMissingInformer enabled:
 //  1. Provisioning COO operator resources (Namespace, OperatorGroup, Subscription), analytics Namespace,
-//     PersesDatasources, PersesDashboards (including cardinality dashboards triggered via OnlyMetadata
+//     PersesDatasources, PersesDashboards (including metrics inspector dashboards triggered via OnlyMetadata
 //     ConfigMap watch + APIReader), and UIPlugin via Server-Side Apply.
 //  2. Dynamic watch registration (registerDynamicWatches) and self-healing when a managed UIPlugin
 //     or PersesDatasource is deleted externally.
@@ -90,15 +90,12 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 	setupTestNamespace(ctx, t, testEnv.K8sClient, addoncfg.InstallNamespace)
 	startDefaultHubStackManager(ctx, t, testEnv)
 
-	// 1. Create cardinality rules ConfigMap (watched with builder.OnlyMetadata, read via APIReader)
-	cardinalityCM := &corev1.ConfigMap{
-		Name:      "thanos-ruler-custom-rules",
+	// 1. Create the metrics inspector ConfigMap (watched with builder.OnlyMetadata, read via APIReader)
+	inspectorCM := &corev1.ConfigMap{
+		Name:      "observability-metrics-inspector-config",
 		Namespace: addoncfg.InstallNamespace,
-		Data: map[string]string{
-			"custom_rules.yaml": "record: cluster:cardinality:sum",
-		},
 	}
-	require.NoError(t, testEnv.K8sClient.Create(ctx, cardinalityCM))
+	require.NoError(t, testEnv.K8sClient.Create(ctx, inspectorCM))
 
 	// 2. Create AddOnDeploymentConfig enabling platform metrics UI, incident detection, and right-sizing
 	aodc := &addonv1beta1.AddOnDeploymentConfig{
@@ -140,7 +137,7 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 		return sub.Spec != nil && sub.Spec.Channel == addoncfg.CooSubscriptionChannel
 	}, 15*time.Second, 200*time.Millisecond, "expected COO Subscription, OperatorGroup, and analytics Namespace to be provisioned")
 
-	// 4. Verify UIPlugin, PersesDatasources, and PersesDashboards (including cardinality and analytics dashboards)
+	// 4. Verify UIPlugin, PersesDatasources, and PersesDashboards (including metrics inspector and analytics dashboards)
 	var initialUIPluginUID types.UID
 	var initialDSUID types.UID
 	dsKey := types.NamespacedName{
@@ -174,13 +171,14 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 			return false
 		}
 
-		// Verify cardinality dashboard was provisioned (proving ConfigMap APIReader path succeeded)
-		cardDB := &persesv1.PersesDashboard{}
-		if err := testEnv.K8sClient.Get(ctx, types.NamespacedName{
-			Name:      "acm-metrics-cardinality-overview",
-			Namespace: addoncfg.InstallNamespace,
-		}, cardDB); err != nil {
-			return false
+		// Verify metrics inspector dashboards were provisioned (proving ConfigMap APIReader path succeeded)
+		for _, name := range []string{"acm-metrics-cardinality-overview", "acm-thanos-bucket"} {
+			if err := testEnv.K8sClient.Get(ctx, types.NamespacedName{
+				Name:      name,
+				Namespace: addoncfg.InstallNamespace,
+			}, &persesv1.PersesDashboard{}); err != nil {
+				return false
+			}
 		}
 
 		// Verify analytics dashboards were provisioned in analytics namespace
@@ -189,7 +187,7 @@ func TestDefaultHubStack_LifecycleAndDynamicWatchSelfHealing(t *testing.T) {
 			return false
 		}
 		return len(analyticsDBList.Items) > 0
-	}, 20*time.Second, 250*time.Millisecond, "expected UIPlugin, PersesDatasources, cardinality dashboard, and analytics dashboards to be created")
+	}, 20*time.Second, 250*time.Millisecond, "expected UIPlugin, PersesDatasources, metrics inspector dashboards, and analytics dashboards to be created")
 
 	// 5. Verify Dynamic Watch Self-Healing: deleting a managed UIPlugin and PersesDatasource
 	// triggers the dynamically registered watches and recreates them via Server-Side Apply.
