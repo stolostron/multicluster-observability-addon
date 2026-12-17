@@ -229,8 +229,21 @@ func (p *PrometheusAgentSSA) setPrometheusRemoteWriteConfig() {
 
 func (p *PrometheusAgentSSA) setWatchedResources() {
 	if p.IsUwl {
+		// Select both standard UWL and HCP ScrapeConfigs so the UWL PrometheusAgent
+		// federates HCP metrics while keeping their distinct component labels intact
+		// for spoke-side endpoint-monitoring-operator discovery (and excluding -raw).
 		p.desiredAgent.Spec.ScrapeConfigSelector = &metav1.LabelSelector{
-			MatchLabels: config.UserWorkloadPrometheusMatchLabels,
+			MatchExpressions: []metav1.LabelSelectorRequirement{
+				{
+					Key:      addoncfg.ComponentK8sLabelKey,
+					Operator: metav1.LabelSelectorOpIn,
+					Values: []string{
+						config.UserWorkloadPrometheusMatchLabels[addoncfg.ComponentK8sLabelKey],
+						config.EtcdHcpUserWorkloadPrometheusMatchLabels[addoncfg.ComponentK8sLabelKey],
+						config.ApiserverHcpUserWorkloadPrometheusMatchLabels[addoncfg.ComponentK8sLabelKey],
+					},
+				},
+			},
 		}
 	} else {
 		p.desiredAgent.Spec.ScrapeConfigSelector = &metav1.LabelSelector{

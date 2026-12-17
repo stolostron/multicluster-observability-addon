@@ -8,15 +8,12 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
-	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	addoncommon "github.com/stolostron/multicluster-observability-addon/internal/addon/common"
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	mconfig "github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -222,64 +219,6 @@ func TestEnqueueForConfigResource(t *testing.T) {
 			assert.ElementsMatch(t, tc.expectedReconcileRequests, actual)
 		})
 	}
-}
-
-func TestIsHypershiftServiceMonitor(t *testing.T) {
-	hypershiftOwner := metav1.OwnerReference{APIVersion: hyperv1.GroupVersion.String()}
-	nonHypershiftOwner := metav1.OwnerReference{APIVersion: "apps/v1"}
-	alphaApiVersion := hyperv1.GroupVersion
-	alphaApiVersion.Version = "v1alpha1"
-	hypershiftWithOtherAPIVersionOwner := metav1.OwnerReference{APIVersion: alphaApiVersion.String()}
-
-	testCases := []struct {
-		name           string
-		inputObject    client.Object
-		expectedResult bool
-	}{
-		{
-			name:           "hypershift etcd serviceMonitor with correct owner",
-			inputObject:    createTestObject(mconfig.HypershiftEtcdServiceMonitorName, []metav1.OwnerReference{hypershiftOwner}),
-			expectedResult: true,
-		},
-		{
-			name:           "hypershift apiServer serviceMonitor with correct owner",
-			inputObject:    createTestObject(mconfig.HypershiftApiServerServiceMonitorName, []metav1.OwnerReference{hypershiftOwner}),
-			expectedResult: true,
-		},
-		{
-			name:           "hypershift serviceMonitor with non-hypershift owner",
-			inputObject:    createTestObject(mconfig.HypershiftEtcdServiceMonitorName, []metav1.OwnerReference{nonHypershiftOwner}),
-			expectedResult: false,
-		},
-		{
-			name:           "hypershift serviceMonitor with multiple owners, one correct",
-			inputObject:    createTestObject(mconfig.HypershiftEtcdServiceMonitorName, []metav1.OwnerReference{nonHypershiftOwner, hypershiftOwner}),
-			expectedResult: true,
-		},
-		{
-			name:           "hypershift serviceMonitor with other APIVersion owner",
-			inputObject:    createTestObject(mconfig.HypershiftApiServerServiceMonitorName, []metav1.OwnerReference{hypershiftWithOtherAPIVersionOwner}),
-			expectedResult: true,
-		},
-		{
-			name:           "unrelated serviceMonitor name",
-			inputObject:    createTestObject("random-monitor", []metav1.OwnerReference{hypershiftOwner}),
-			expectedResult: false,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expectedResult, isHypershiftServiceMonitor(logr.Discard(), tc.inputObject))
-		})
-	}
-}
-
-func createTestObject(name string, owners []metav1.OwnerReference) client.Object {
-	u := &unstructured.Unstructured{}
-	u.SetName(name)
-	u.SetOwnerReferences(owners)
-	return u
 }
 
 func TestMCHNetworkPoliciesPredicate(t *testing.T) {
@@ -558,12 +497,6 @@ func (f *fakeAddonManager) getTriggers() []types.NamespacedName {
 	return out
 }
 
-func (f *fakeAddonManager) reset() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.triggers = nil
-}
-
 func drainQueue(q workqueue.TypedRateLimitingInterface[reconcile.Request]) []reconcile.Request {
 	var requests []reconcile.Request
 	for q.Len() > 0 {
@@ -631,95 +564,4 @@ func TestWatcherReconciler_EnqueueForAllManagedClusters(t *testing.T) {
 	for _, c := range clusters {
 		assert.Contains(t, triggeredClusters, c)
 	}
-}
-
-func TestWatcherReconciler_HypershiftServiceMonitorDiscovery(t *testing.T) {
-	ctx := t.Context()
-
-	addonMgr := &fakeAddonManager{}
-	reconciler := &WatcherReconciler{
-		Log:          logr.Discard(),
-		addonManager: addonMgr,
-		Cache:        NewReferenceCache(),
-	}
-
-	// Positive Test 1: ServiceMonitor "etcd" owned by HostedCluster
-	etcdSm := &prometheusv1.ServiceMonitor{
-		Name:      mconfig.HypershiftEtcdServiceMonitorName,
-		Namespace: "clusters-hosted-cluster-1",
-		OwnerReferences: []metav1.OwnerReference{
-			{
-				APIVersion: hyperv1.GroupVersion.String(),
-				Kind:       "HostedCluster",
-				Name:       "hosted-cluster-1",
-				UID:        types.UID("12345"),
-			},
-		},
-	}
-
-	assert.True(t, isHypershiftServiceMonitor(logr.Discard(), etcdSm), "etcd ServiceMonitor owned by HostedCluster must match")
-
-	// Map to local-cluster request
-	h := reconciler.enqueueForLocalCluster()
-	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-	h.Create(ctx, event.CreateEvent{Object: etcdSm}, q)
-
-	requests := drainQueue(q)
-	require.Len(t, requests, 1)
-	assert.Equal(t, "local-cluster", requests[0].Namespace)
-	assert.Equal(t, addoncfg.Name, requests[0].Name)
-
-	_, err := reconciler.Reconcile(ctx, requests[0])
-	require.NoError(t, err)
-
-	triggers := addonMgr.getTriggers()
-	require.Len(t, triggers, 1)
-	assert.Equal(t, "local-cluster", triggers[0].Namespace)
-	assert.Equal(t, addoncfg.Name, triggers[0].Name)
-
-	// Positive Test 2: ServiceMonitor "kube-apiserver" owned by HostedCluster
-	addonMgr.reset()
-	apiserverSm := &prometheusv1.ServiceMonitor{
-		Name:      mconfig.HypershiftApiServerServiceMonitorName,
-		Namespace: "clusters-hosted-cluster-1",
-		OwnerReferences: []metav1.OwnerReference{
-			{
-				APIVersion: hyperv1.GroupVersion.String(),
-				Kind:       "HostedCluster",
-				Name:       "hosted-cluster-1",
-				UID:        types.UID("12345"),
-			},
-		},
-	}
-	assert.True(t, isHypershiftServiceMonitor(logr.Discard(), apiserverSm), "kube-apiserver ServiceMonitor owned by HostedCluster must match")
-
-	// Negative Test 1: ServiceMonitor "etcd" owned by non-hypershift CRD
-	unrelatedOwnerSm := &prometheusv1.ServiceMonitor{
-		Name:      mconfig.HypershiftEtcdServiceMonitorName,
-		Namespace: "clusters-hosted-cluster-1",
-		OwnerReferences: []metav1.OwnerReference{
-			{
-				APIVersion: "monitoring.coreos.com/v1",
-				Kind:       "Prometheus",
-				Name:       "k8s",
-				UID:        types.UID("67890"),
-			},
-		},
-	}
-	assert.False(t, isHypershiftServiceMonitor(logr.Discard(), unrelatedOwnerSm), "etcd ServiceMonitor with non-HostedCluster owner must NOT match")
-
-	// Negative Test 2: ServiceMonitor not named etcd or kube-apiserver even if owned by HostedCluster
-	otherAppSm := &prometheusv1.ServiceMonitor{
-		Name:      "custom-application-monitor",
-		Namespace: "clusters-hosted-cluster-1",
-		OwnerReferences: []metav1.OwnerReference{
-			{
-				APIVersion: hyperv1.GroupVersion.String(),
-				Kind:       "HostedCluster",
-				Name:       "hosted-cluster-1",
-				UID:        types.UID("12345"),
-			},
-		},
-	}
-	assert.False(t, isHypershiftServiceMonitor(logr.Discard(), otherAppSm), "unrelated ServiceMonitor name must NOT match even if owned by HostedCluster")
 }

@@ -94,7 +94,6 @@ type Collector struct {
 	PrometheusAgentSpec ConfigValue   `json:"prometheusAgent"`
 	ScrapeConfigs       []ConfigValue `json:"scrapeConfigs"`
 	Rules               []ConfigValue `json:"rules"`
-	ServiceMonitors     []ConfigValue `json:"serviceMonitors"` // For HCPs custom user workload serviceMonitors
 	RBACProxyTLSSecret  string        `json:"rbacProxyTlsSecret"`
 	RBACProxyPort       string        `json:"rbacProxyPort"`
 }
@@ -319,21 +318,6 @@ func BuildValues(opts handlers.Options) (*MetricsValues, error) {
 			configValueItem.Namespace = targetNamespace
 		}
 		ret.UserWorkload.Rules = append(ret.UserWorkload.Rules, configValueItem)
-	}
-
-	// Build HCP's serviceMonitors for userWorkloads
-	for _, sm := range opts.UserWorkloads.ServiceMonitors {
-		specJson, err := json.Marshal(sm.Spec)
-		if err != nil {
-			return ret, err
-		}
-
-		ret.UserWorkload.ServiceMonitors = append(ret.UserWorkload.ServiceMonitors, ConfigValue{
-			Name:      sm.Name,
-			Namespace: sm.Namespace,
-			Labels:    sm.Labels,
-			Data:      string(specJson),
-		})
 	}
 
 	// Build secrets and config maps

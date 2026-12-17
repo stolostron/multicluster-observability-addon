@@ -220,18 +220,6 @@ func TestBuildValues(t *testing.T) {
 				assert.Equal(t, "monitoring.rhobs/v1", values.UserWorkload.Rules[1].APIVersion)
 			},
 		},
-		"with user workload service monitors": {
-			Options: handlers.Options{
-				UserWorkloads: handlers.Collector{
-					ServiceMonitors: []*prometheusv1.ServiceMonitor{newServiceMonitor("a"), newServiceMonitor("b")},
-				},
-			},
-			Expect: func(t *testing.T, values *manifests.MetricsValues) {
-				assert.Len(t, values.UserWorkload.ServiceMonitors, 2)
-				assert.Equal(t, "a", values.UserWorkload.ServiceMonitors[0].Name)
-				assert.Equal(t, "b", values.UserWorkload.ServiceMonitors[1].Name)
-			},
-		},
 		"with deploy non ocp stack": {
 			Options: handlers.Options{
 				Platform: handlers.Collector{
@@ -462,12 +450,6 @@ func newRule(name string) *prometheusv1.PrometheusRule {
 
 func newCOORule(name string) *cooprometheusv1.PrometheusRule {
 	return &cooprometheusv1.PrometheusRule{
-		Name: name,
-	}
-}
-
-func newServiceMonitor(name string) *prometheusv1.ServiceMonitor {
-	return &prometheusv1.ServiceMonitor{
 		Name: name,
 	}
 }

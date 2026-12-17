@@ -1,433 +1,332 @@
+// Copyright (c) Red Hat, Inc.
+// Copyright Contributors to the Open Cluster Management project
+// Licensed under the Apache License 2.0
+
 package handlers
 
 import (
-	"context"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
-	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	prometheusv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/model/relabel"
+	cooprometheusv1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1"
 	cooprometheusv1alpha1 "github.com/rhobs/obo-prometheus-operator/pkg/apis/monitoring/v1alpha1"
 	"github.com/stolostron/multicluster-observability-addon/internal/metrics/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	intstr "k8s.io/apimachinery/pkg/util/intstr"
-	kubescheme "k8s.io/client-go/kubernetes/scheme"
-	clusterv1 "open-cluster-management.io/api/cluster/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func TestHypershift_Nominal(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, kubescheme.AddToScheme(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
-	require.NoError(t, prometheusv1.AddToScheme(scheme))
-	require.NoError(t, cooprometheusv1alpha1.AddToScheme(scheme))
-	require.NoError(t, clusterv1.Install(scheme))
+const (
+	testSpokeName = "spoke"
+	testSpokeID   = "spoke-id"
+)
 
-	mc := &clusterv1.ManagedCluster{
-		Labels: map[string]string{
-			"feature.open-cluster-management.io/addon-hypershift-addon": "available",
-		},
-		Spec: clusterv1.ManagedClusterSpec{},
-	}
+func TestBuildHypershiftResources(t *testing.T) {
+	t.Parallel()
 
-	etcdScrapeConfig := &cooprometheusv1alpha1.ScrapeConfig{
-		Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-			Params: map[string][]string{
-				"match[]": {
-					`{__name__=":node_memory_MemAvailable_bytes:sum"}`, // ignore rules
-					`{__name__=~"acm_"}`, // ignore regex
-					`{__name__="acm_managed_cluster_labels"}`,
-				},
-			},
-		},
+	newScrapeConfig := func(name string, labels map[string]string) *cooprometheusv1alpha1.ScrapeConfig {
+		return &cooprometheusv1alpha1.ScrapeConfig{
+			Name:   name,
+			Labels: labels,
+		}
 	}
-	etcdRule := &prometheusv1.PrometheusRule{
-		Spec: prometheusv1.PrometheusRuleSpec{
-			Groups: []prometheusv1.RuleGroup{
-				{
-					Rules: []prometheusv1.Rule{
-						{
-							Expr: intstr.IntOrString{
-								StrVal: `(histogram_quantile(0.99,sum(rate(apiserver_request_duration_seconds_bucket{job="apiserver",
-								verb!="WATCH",clusterID!=""}[5m])) by (le, verb, instance, cluster, clusterID, managementcluster, managementclusterID)))`,
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	apiserverScrapeConfig := &cooprometheusv1alpha1.ScrapeConfig{
-		Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-			Params: map[string][]string{
-				"match[]": {
-					`{__name__=":node_memory_MemAvailable_bytes:sum"}`, // ignore rules
-					`{__name__=~"acm_"}`, // ignore regex
-					`{__name__="grpc_server_handled_total"}`,
-				},
-			},
-		},
-	}
-	apiserverRule := &prometheusv1.PrometheusRule{
-		Spec: prometheusv1.PrometheusRuleSpec{
-			Groups: []prometheusv1.RuleGroup{
-				{
-					Rules: []prometheusv1.Rule{
-						{
-							Expr: intstr.IntOrString{
-								StrVal: `sum(grpc_server_started_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""}) by (cluster, clusterID, managementcluster, managementclusterID)
-- sum(grpc_server_handled_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""})  by (cluster, clusterID, managementcluster, managementclusterID)`,
-							},
-						},
-					},
-				},
-			},
-		},
+	newRule := func(name string, labels map[string]string) *prometheusv1.PrometheusRule {
+		return &prometheusv1.PrometheusRule{
+			Name:   name,
+			Labels: labels,
+		}
 	}
 
-	hostedCluster := &hyperv1.HostedCluster{
-		Name:      "name",
-		Namespace: "namespace",
-		Spec: hyperv1.HostedClusterSpec{
-			ClusterID: "cluster-id",
-		},
-	}
+	t.Run("delivers HCP scrapeConfigs with federation filter, HCP marker and HCP rules", func(t *testing.T) {
+		t.Parallel()
 
-	targetPort := intstr.FromString("target")
-	hyperEtcdSM := &prometheusv1.ServiceMonitor{
-		Name:      config.HypershiftEtcdServiceMonitorName,
-		Namespace: "namespace-name",
-		Spec: prometheusv1.ServiceMonitorSpec{
-			Endpoints: []prometheusv1.Endpoint{
-				{
-					Port:       "metrics",
-					TargetPort: &targetPort,
-					TLSConfig: &prometheusv1.TLSConfig{
-						CAFile: "cafile",
-					},
-				},
-			},
-			Selector: *metav1.SetAsLabelSelector(map[string]string{
-				"test": "test",
-			}),
-			NamespaceSelector: prometheusv1.NamespaceSelector{
-				Any: true,
-			},
-		},
-	}
+		etcdSC := newScrapeConfig("etcd-sc", config.EtcdHcpUserWorkloadPrometheusMatchLabels)
+		apiserverSC := newScrapeConfig("apiserver-sc", config.ApiserverHcpUserWorkloadPrometheusMatchLabels)
+		configResources := []client.Object{
+			etcdSC,
+			apiserverSC,
+			newScrapeConfig("uwl-sc", config.UserWorkloadPrometheusMatchLabels), // unrelated, must be ignored
+			newRule("etcd-rule", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+			newRule("apiserver-rule", config.ApiserverHcpUserWorkloadPrometheusMatchLabels),
+		}
 
-	hyperApiserverSM := &prometheusv1.ServiceMonitor{
-		Name:      config.HypershiftApiServerServiceMonitorName,
-		Namespace: "namespace-name",
-		Spec: prometheusv1.ServiceMonitorSpec{
-			Endpoints: []prometheusv1.Endpoint{
-				{
-					TargetPort: &targetPort,
-					Port:       "client",
-					TLSConfig: &prometheusv1.TLSConfig{
-						CAFile: "cafile",
-					},
-				},
-			},
-			Selector: *metav1.SetAsLabelSelector(map[string]string{
-				"test": "test",
-			}),
-			NamespaceSelector: prometheusv1.NamespaceSelector{
-				Any: true,
-			},
-		},
-	}
+		o := &OptionsBuilder{Logger: logr.Discard()}
+		opts := &Options{}
+		o.buildHypershiftResources(opts, testSpokeID, configResources)
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(hostedCluster, hyperEtcdSM, hyperApiserverSM).Build()
+		// Only HCP scrapeConfigs are delivered.
+		require.Len(t, opts.UserWorkloads.ScrapeConfigs, 2)
+		names := []string{opts.UserWorkloads.ScrapeConfigs[0].Name, opts.UserWorkloads.ScrapeConfigs[1].Name}
+		assert.ElementsMatch(t, []string{"etcd-sc", "apiserver-sc"}, names)
 
-	hype := Hypershift{
-		Client:         fakeClient,
-		ManagedCluster: mc,
-		Logger:         logr.Discard(),
-	}
+		// Both HCP rules are delivered.
+		require.Len(t, opts.UserWorkloads.Rules, 2)
 
-	res, err := hype.GenerateResources(context.Background(),
-		CollectionConfig{ScrapeConfigs: []*cooprometheusv1alpha1.ScrapeConfig{etcdScrapeConfig}, Rules: []*prometheusv1.PrometheusRule{etcdRule}},
-		CollectionConfig{ScrapeConfigs: []*cooprometheusv1alpha1.ScrapeConfig{apiserverScrapeConfig}, Rules: []*prometheusv1.PrometheusRule{apiserverRule}},
-	)
-	require.NoError(t, err)
-	assert.Len(t, res.ScrapeConfigs, 2)
-	assert.Len(t, res.ScrapeConfigs[0].Spec.MetricRelabelConfigs, 2)
-	assert.Len(t, res.ScrapeConfigs[1].Spec.MetricRelabelConfigs, 2)
-	assert.Len(t, res.Rules, 2)
-	assert.Len(t, res.ServiceMonitors, 2)
+		// The federation filter and the HCP marker are baked into each HCP scrapeConfig without mutating inputs.
+		for _, sc := range opts.UserWorkloads.ScrapeConfigs {
+			require.Len(t, sc.Spec.MetricRelabelConfigs, 3, "scrapeConfig %s", sc.Name)
+			assert.Equal(t, "keep", sc.Spec.MetricRelabelConfigs[0].Action)
+			assert.Equal(t, config.ClusterIDMetricLabel, string(sc.Spec.MetricRelabelConfigs[0].SourceLabels[0]))
+			assert.Equal(t, ".+", sc.Spec.MetricRelabelConfigs[0].Regex)
+			assert.Equal(t, "keep", sc.Spec.MetricRelabelConfigs[1].Action)
+			assert.Equal(t, config.ManagementClusterIDMetricLabel, string(sc.Spec.MetricRelabelConfigs[1].SourceLabels[0]))
+			assert.Equal(t, testSpokeID, sc.Spec.MetricRelabelConfigs[1].Regex)
+			assert.Equal(t, "replace", sc.Spec.MetricRelabelConfigs[2].Action)
+			assert.Equal(t, config.HCPSourceMetricLabel, sc.Spec.MetricRelabelConfigs[2].TargetLabel)
+			require.NotNil(t, sc.Spec.MetricRelabelConfigs[2].Replacement)
+			assert.Equal(t, "true", *sc.Spec.MetricRelabelConfigs[2].Replacement)
+		}
+		assert.Empty(t, etcdSC.Spec.MetricRelabelConfigs, "input scrapeConfig must not be mutated")
+		assert.Empty(t, apiserverSC.Spec.MetricRelabelConfigs, "input scrapeConfig must not be mutated")
+	})
 
-	// Ensure that serviceMonitors have correct relabellings, namespaces and connection configuration
-	for _, sm := range res.ServiceMonitors {
-		assert.Equal(t, "namespace-name", sm.Namespace)
-		assert.Len(t, sm.Spec.Endpoints, 1)
-		assert.Len(t, sm.Spec.Endpoints[0].MetricRelabelConfigs, 5) // metrics filter and 4 cluster and managedCluster
-		assert.Len(t, sm.Spec.Endpoints[0].RelabelConfigs, 1)
-		assert.NotEmpty(t, sm.Spec.Endpoints[0].Port)
-		assert.NotEmpty(t, sm.Spec.Endpoints[0].TargetPort.StrVal)
-		require.NotNil(t, sm.Spec.Endpoints[0].TLSConfig)
-		assert.Equal(t, "cafile", sm.Spec.Endpoints[0].TLSConfig.CAFile)
-		assert.NotEmpty(t, sm.Spec.Selector)
-		assert.NotEmpty(t, sm.Spec.NamespaceSelector)
-	}
+	t.Run("escapes regex metacharacters in the cluster ID", func(t *testing.T) {
+		t.Parallel()
+
+		o := &OptionsBuilder{Logger: logr.Discard()}
+		opts := &Options{}
+		o.buildHypershiftResources(opts, "a.b", []client.Object{
+			newScrapeConfig("etcd-sc", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+		})
+
+		require.Len(t, opts.UserWorkloads.ScrapeConfigs, 1)
+		assert.Equal(t, `a\.b`, opts.UserWorkloads.ScrapeConfigs[0].Spec.MetricRelabelConfigs[1].Regex)
+	})
+
+	t.Run("delivers HCP rules when no HCP scrapeConfigs exist", func(t *testing.T) {
+		t.Parallel()
+
+		configResources := []client.Object{
+			newScrapeConfig("uwl-sc", config.UserWorkloadPrometheusMatchLabels),
+			newRule("etcd-rule", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+			newRule("uwl-rule", config.UserWorkloadPrometheusMatchLabels), // unrelated, must be ignored
+		}
+
+		o := &OptionsBuilder{Logger: logr.Discard()}
+		opts := &Options{}
+		o.buildHypershiftResources(opts, testSpokeID, configResources)
+
+		assert.Empty(t, opts.UserWorkloads.ScrapeConfigs)
+		require.Len(t, opts.UserWorkloads.Rules, 1)
+		assert.Equal(t, "etcd-rule", opts.UserWorkloads.Rules[0].Name)
+	})
+
+	t.Run("skips HCP scrapeConfigs but delivers HCP rules when the cluster ID is unknown", func(t *testing.T) {
+		t.Parallel()
+
+		configResources := []client.Object{
+			newScrapeConfig("etcd-sc", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+			newRule("etcd-rule", config.EtcdHcpUserWorkloadPrometheusMatchLabels),
+		}
+
+		o := &OptionsBuilder{Logger: logr.Discard()}
+		opts := &Options{}
+		o.buildHypershiftResources(opts, "", configResources)
+
+		assert.Empty(t, opts.UserWorkloads.ScrapeConfigs)
+		require.Len(t, opts.UserWorkloads.Rules, 1)
+		assert.Equal(t, "etcd-rule", opts.UserWorkloads.Rules[0].Name)
+	})
 }
 
-func TestHypershift_NoHCP(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, kubescheme.AddToScheme(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
+func TestDropHCPSourceLabel(t *testing.T) {
+	t.Parallel()
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	assert.Nil(t, dropHCPSourceLabel(nil))
 
-	mc := &clusterv1.ManagedCluster{}
-	hype := Hypershift{
-		Client:         fakeClient,
-		ManagedCluster: mc,
-		Logger:         logr.Discard(),
-	}
+	input := &cooprometheusv1alpha1.ScrapeConfig{Name: "uwl-sc"}
+	res := dropHCPSourceLabel([]*cooprometheusv1alpha1.ScrapeConfig{input})
 
-	res, err := hype.GenerateResources(context.Background(), CollectionConfig{}, CollectionConfig{})
-	require.NoError(t, err)
-	assert.Empty(t, res.Rules)
-	assert.Empty(t, res.ScrapeConfigs)
-	assert.Empty(t, res.ServiceMonitors)
+	require.Len(t, res, 1)
+	require.Len(t, res[0].Spec.MetricRelabelConfigs, 1)
+	assert.Equal(t, "labeldrop", res[0].Spec.MetricRelabelConfigs[0].Action)
+	assert.Equal(t, config.HCPSourceMetricLabel, res[0].Spec.MetricRelabelConfigs[0].Regex)
+	assert.Empty(t, input.Spec.MetricRelabelConfigs, "input scrapeConfig must not be mutated")
 }
 
-func TestHypershift_NoScrapeConfigsAndRules(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, kubescheme.AddToScheme(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
-	require.NoError(t, prometheusv1.AddToScheme(scheme))
-	require.NoError(t, cooprometheusv1alpha1.AddToScheme(scheme))
-	require.NoError(t, clusterv1.Install(scheme))
+// TestHCPRelabelingPipeline evaluates the generated relabel configs with the Prometheus relabeling
+// engine, chaining the scrapeConfig metric relabeling with the agent's remote write relabeling.
+func TestHCPRelabelingPipeline(t *testing.T) {
+	t.Parallel()
 
-	hostedCluster := &hyperv1.HostedCluster{
-		Name:      "name",
-		Namespace: "namespace",
-		Spec: hyperv1.HostedClusterSpec{
-			ClusterID: "cluster-id",
-		},
-	}
+	o := &OptionsBuilder{Logger: logr.Discard()}
+	opts := &Options{}
+	o.buildHypershiftResources(opts, testSpokeID, []client.Object{
+		&cooprometheusv1alpha1.ScrapeConfig{Name: "etcd-sc", Labels: config.EtcdHcpUserWorkloadPrometheusMatchLabels},
+	})
+	require.Len(t, opts.UserWorkloads.ScrapeConfigs, 1)
+	hcpMetricRelabels := opts.UserWorkloads.ScrapeConfigs[0].Spec.MetricRelabelConfigs
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(hostedCluster).Build()
+	uwlScrapeConfigs := dropHCPSourceLabel([]*cooprometheusv1alpha1.ScrapeConfig{{Name: "uwl-sc"}})
+	uwlMetricRelabels := uwlScrapeConfigs[0].Spec.MetricRelabelConfigs
 
-	mc := &clusterv1.ManagedCluster{}
-	hype := Hypershift{
-		Client:         fakeClient,
-		ManagedCluster: mc,
-		Logger:         logr.Discard(),
-	}
+	uwlWriteRelabels := createWriteRelabelConfigs(testSpokeName, testSpokeID, true)
+	platformWriteRelabels := createWriteRelabelConfigs(testSpokeName, testSpokeID, false)
 
-	res, err := hype.GenerateResources(context.Background(), CollectionConfig{}, CollectionConfig{})
-	require.NoError(t, err)
-	assert.Empty(t, res.Rules)
-	assert.Empty(t, res.ScrapeConfigs)
-	assert.Empty(t, res.ServiceMonitors)
-}
-
-func TestHypershift_NoHypershiftServiceMonitors(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, kubescheme.AddToScheme(scheme))
-	require.NoError(t, hyperv1.AddToScheme(scheme))
-	require.NoError(t, prometheusv1.AddToScheme(scheme))
-	require.NoError(t, cooprometheusv1alpha1.AddToScheme(scheme))
-	require.NoError(t, clusterv1.Install(scheme))
-
-	hostedCluster := &hyperv1.HostedCluster{
-		Name:      "name",
-		Namespace: "namespace",
-		Spec: hyperv1.HostedClusterSpec{
-			ClusterID: "cluster-id",
-		},
-	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(hostedCluster).Build()
-
-	apiserverScrapeConfig := &cooprometheusv1alpha1.ScrapeConfig{
-		Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-			Params: map[string][]string{
-				"match[]": {
-					`{__name__=":node_memory_MemAvailable_bytes:sum"}`, // ignore rules
-					`{__name__=~"acm_"}`, // ignore regex
-					`{__name__="grpc_server_handled_total"}`,
-				},
-			},
-		},
-	}
-
-	etcdScrapeConfig := &cooprometheusv1alpha1.ScrapeConfig{
-		Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-			Params: map[string][]string{
-				"match[]": {
-					`{__name__=":node_memory_MemAvailable_bytes:sum"}`, // ignore rules
-					`{__name__=~"acm_"}`, // ignore regex
-					`{__name__="acm_managed_cluster_labels"}`,
-				},
-			},
-		},
-	}
-
-	mc := &clusterv1.ManagedCluster{}
-	hype := Hypershift{
-		Client:         fakeClient,
-		ManagedCluster: mc,
-		Logger:         logr.Discard(),
-	}
-
-	res, err := hype.GenerateResources(context.Background(),
-		CollectionConfig{ScrapeConfigs: []*cooprometheusv1alpha1.ScrapeConfig{etcdScrapeConfig}},
-		CollectionConfig{ScrapeConfigs: []*cooprometheusv1alpha1.ScrapeConfig{apiserverScrapeConfig}},
-	)
-	require.NoError(t, err)
-	assert.Empty(t, res.Rules)
-	assert.Len(t, res.ScrapeConfigs, 2)
-	assert.Empty(t, res.ServiceMonitors)
-}
-
-func TestHypershift_ExtractDependentMetrics(t *testing.T) {
 	testCases := map[string]struct {
-		scrapeConfig *cooprometheusv1alpha1.ScrapeConfig
-		rule         *prometheusv1.PrometheusRule
-		expectResult []string
-		expectError  bool
+		metricRelabels []cooprometheusv1.RelabelConfig
+		writeRelabels  []cooprometheusv1.RelabelConfig
+		input          labels.Labels
+		expectDropped  bool
+		expect         labels.Labels
 	}{
-		"none": {},
-		"invalid scrape config": {
-			scrapeConfig: &cooprometheusv1alpha1.ScrapeConfig{
-				Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-					Params: map[string][]string{
-						"match[]": {
-							`{__name__"acm_label_names"}`,
-						},
-					},
-				},
-			},
-			expectError: true,
+		"HCP series keeps the hosted cluster identity": {
+			metricRelabels: hcpMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "etcd_metric",
+				config.ClusterNameMetricLabel, "hosted",
+				config.ClusterIDMetricLabel, "hosted-id",
+				config.ManagementClusterIDMetricLabel, testSpokeID,
+			),
+			expect: labels.FromStrings(
+				"__name__", "etcd_metric",
+				config.ClusterNameMetricLabel, "hosted",
+				config.ClusterIDMetricLabel, "hosted-id",
+				config.ManagementClusterIDMetricLabel, testSpokeID,
+				config.ManagementClusterNameMetricLabel, testSpokeName,
+			),
 		},
-		"scrape config": {
-			scrapeConfig: &cooprometheusv1alpha1.ScrapeConfig{
-				Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-					Params: map[string][]string{
-						"match[]": {
-							`{__name__=":node_memory_MemAvailable_bytes:sum"}`, // ignore rules
-							`{__name__=~"acm_"}`, // ignore regex
-							`{__name__="acm_managed_cluster_labels"}`,
-							`{__name__="active_streams_lease:grpc_server_handled_total:sum"}`,
-						},
-					},
-				},
-			},
-			expectResult: []string{
-				"acm_managed_cluster_labels",
-			},
+		"HCP series managed by another cluster is dropped": {
+			metricRelabels: hcpMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "etcd_metric",
+				config.ClusterIDMetricLabel, "hosted-id",
+				config.ManagementClusterIDMetricLabel, "other-id",
+			),
+			expectDropped: true,
 		},
-		"invalid rule": {
-			rule: &prometheusv1.PrometheusRule{
-				Spec: prometheusv1.PrometheusRuleSpec{
-					Groups: []prometheusv1.RuleGroup{
-						{
-							Rules: []prometheusv1.Rule{
-								{
-									Expr: intstr.IntOrString{
-										StrVal: `(histogram_quantile0.99,sum(rate(apiserver_request_duration_seconds_bucket{job="apiserver",
-										verb!="WATCH",clusterID!=""}[5m])) by (le, verb, instance, cluster, clusterID, managementcluster, managementclusterID)))`,
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expectError: true,
+		"HCP series without clusterID is dropped": {
+			metricRelabels: hcpMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "etcd_metric",
+				config.ManagementClusterIDMetricLabel, testSpokeID,
+			),
+			expectDropped: true,
 		},
-		"rule": {
-			rule: &prometheusv1.PrometheusRule{
-				Spec: prometheusv1.PrometheusRuleSpec{
-					Groups: []prometheusv1.RuleGroup{
-						{
-							Rules: []prometheusv1.Rule{
-								{
-									Expr: intstr.IntOrString{
-										StrVal: `(histogram_quantile(0.99,sum(rate(apiserver_request_duration_seconds_bucket{job="apiserver",
-										verb!="WATCH",clusterID!=""}[5m])) by (le, verb, instance, cluster, clusterID, managementcluster, managementclusterID)))`,
-									},
-								},
-								{
-									Expr: intstr.IntOrString{
-										StrVal: `sum(grpc_server_started_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""}) by (cluster, clusterID, managementcluster, managementclusterID)
-		- sum(grpc_server_handled_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""})  by (cluster, clusterID, managementcluster, managementclusterID)`,
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expectResult: []string{
-				"apiserver_request_duration_seconds_bucket",
-				"grpc_server_handled_total",
-				"grpc_server_started_total",
-			},
+		"UWL series gets this cluster's identity": {
+			metricRelabels: uwlMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input:          labels.FromStrings("__name__", "app_metric"),
+			expect: labels.FromStrings(
+				"__name__", "app_metric",
+				config.ClusterNameMetricLabel, testSpokeName,
+				config.ClusterIDMetricLabel, testSpokeID,
+			),
 		},
-		"merged scrape config and rule": { // is deduplicated and sorted alphabetically
-			scrapeConfig: &cooprometheusv1alpha1.ScrapeConfig{
-				Spec: cooprometheusv1alpha1.ScrapeConfigSpec{
-					Params: map[string][]string{
-						"match[]": {
-							`{__name__="grpc_server_started_total"}`,
-							`{__name__="apiserver_request_duration_seconds_bucket"}`,
-						},
-					},
-				},
-			},
-			rule: &prometheusv1.PrometheusRule{
-				Spec: prometheusv1.PrometheusRuleSpec{
-					Groups: []prometheusv1.RuleGroup{
-						{
-							Rules: []prometheusv1.Rule{
-								{
-									Expr: intstr.IntOrString{
-										StrVal: `(histogram_quantile(0.99,sum(rate(apiserver_request_duration_seconds_bucket{job="apiserver",
-										verb!="WATCH",clusterID!=""}[5m])) by (le, verb, instance, cluster, clusterID, managementcluster, managementclusterID)))`,
-									},
-								},
-								{
-									Expr: intstr.IntOrString{
-										StrVal: `sum(grpc_server_started_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""}) by (cluster, clusterID, managementcluster, managementclusterID)
-		- sum(grpc_server_handled_total{job="etcd",grpc_service="etcdserverpb.Watch",grpc_type="bidi_stream",clusterID!=""})  by (cluster, clusterID, managementcluster, managementclusterID)`,
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expectResult: []string{
-				"apiserver_request_duration_seconds_bucket",
-				"grpc_server_handled_total",
-				"grpc_server_started_total",
-			},
+		"UWL series cannot spoof another cluster's identity": {
+			metricRelabels: uwlMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "app_metric",
+				config.ClusterNameMetricLabel, "victim",
+				config.ClusterIDMetricLabel, "victim-id",
+			),
+			expect: labels.FromStrings(
+				"__name__", "app_metric",
+				config.ClusterNameMetricLabel, testSpokeName,
+				config.ClusterIDMetricLabel, testSpokeID,
+			),
+		},
+		"UWL series cannot spoof the HCP marker": {
+			metricRelabels: uwlMetricRelabels,
+			writeRelabels:  uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "app_metric",
+				config.HCPSourceMetricLabel, "true",
+				"__tmp_is_hcp", "true",
+				config.ClusterNameMetricLabel, "victim",
+				config.ClusterIDMetricLabel, "victim-id",
+			),
+			expect: labels.FromStrings(
+				"__name__", "app_metric",
+				config.ClusterNameMetricLabel, testSpokeName,
+				config.ClusterIDMetricLabel, testSpokeID,
+			),
+		},
+		"UWL write relabeling ignores a marker that is not exactly true": {
+			writeRelabels: uwlWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "app_metric",
+				config.HCPSourceMetricLabel, "truex",
+				config.ClusterIDMetricLabel, "victim-id",
+			),
+			expect: labels.FromStrings(
+				"__name__", "app_metric",
+				config.ClusterNameMetricLabel, testSpokeName,
+				config.ClusterIDMetricLabel, testSpokeID,
+			),
+		},
+		"platform series gets this cluster's identity": {
+			writeRelabels: platformWriteRelabels,
+			input: labels.FromStrings(
+				"__name__", "node_metric",
+				config.ClusterIDMetricLabel, "victim-id",
+			),
+			expect: labels.FromStrings(
+				"__name__", "node_metric",
+				config.ClusterNameMetricLabel, testSpokeName,
+				config.ClusterIDMetricLabel, testSpokeID,
+			),
 		},
 	}
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			hype := Hypershift{
-				Logger: logr.Discard(),
+			t.Parallel()
+
+			lb := labels.NewBuilder(tc.input)
+			keep := relabel.ProcessBuilder(lb, toPrometheusRelabelConfigs(t, tc.metricRelabels)...)
+			if keep {
+				keep = relabel.ProcessBuilder(lb, toPrometheusRelabelConfigs(t, tc.writeRelabels)...)
 			}
-			scs := []*cooprometheusv1alpha1.ScrapeConfig{tc.scrapeConfig}
-			rules := []*prometheusv1.PrometheusRule{tc.rule}
-			res, err := hype.extractDependentMetrics(scs, rules)
-			if tc.expectError {
-				require.Error(t, err)
+
+			if tc.expectDropped {
+				assert.False(t, keep)
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.expectResult, res)
+			require.True(t, keep)
+			assert.Equal(t, tc.expect.String(), lb.Labels().String())
 		})
 	}
+}
+
+// toPrometheusRelabelConfigs converts prometheus-operator relabel configs to Prometheus ones,
+// applying the same defaults as the operator when generating the Prometheus configuration.
+func toPrometheusRelabelConfigs(t *testing.T, cfgs []cooprometheusv1.RelabelConfig) []*relabel.Config {
+	t.Helper()
+
+	ret := make([]*relabel.Config, 0, len(cfgs))
+	for _, cfg := range cfgs {
+		c := relabel.DefaultRelabelConfig
+		c.NameValidationScheme = model.UTF8Validation
+		for _, l := range cfg.SourceLabels {
+			c.SourceLabels = append(c.SourceLabels, model.LabelName(l))
+		}
+		if cfg.Separator != nil {
+			c.Separator = *cfg.Separator
+		}
+		if cfg.Regex != "" {
+			re, err := relabel.NewRegexp(cfg.Regex)
+			require.NoError(t, err)
+			c.Regex = re
+		}
+		c.TargetLabel = cfg.TargetLabel
+		if cfg.Replacement != nil {
+			c.Replacement = *cfg.Replacement
+		}
+		if cfg.Action != "" {
+			c.Action = relabel.Action(strings.ToLower(cfg.Action))
+		}
+		require.NoError(t, c.Validate(model.UTF8Validation))
+		ret = append(ret, &c)
+	}
+	return ret
 }

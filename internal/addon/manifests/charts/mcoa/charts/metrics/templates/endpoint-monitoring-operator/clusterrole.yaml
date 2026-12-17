@@ -47,7 +47,7 @@ rules:
 - apiGroups: ["apiextensions.k8s.io"]
   resources: ["customresourcedefinitions"]
   verbs: ["get", "list", "watch", "create", "update", "patch"]
-# HyperShift hosted control plane monitoring: ServiceMonitors and PrometheusRules managed in the HCP namespaces
+# HyperShift HCP ServiceMonitor and PrometheusRule reconciliation
 - apiGroups: ["hypershift.openshift.io"]
   resources: ["hostedclusters"]
   verbs: ["get", "list"]
