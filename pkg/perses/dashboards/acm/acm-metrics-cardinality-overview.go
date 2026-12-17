@@ -2,7 +2,6 @@ package acm
 
 import (
 	"github.com/perses/perses/go-sdk/dashboard"
-	panelgroup "github.com/perses/perses/go-sdk/panel-group"
 	panels "github.com/stolostron/multicluster-observability-addon/pkg/perses/panels/acm"
 )
 
@@ -11,70 +10,59 @@ func BuildACMMetricsCardinalityOverview(project string, datasource string, _ str
 		dashboard.ProjectName(project),
 		dashboard.Name("Metrics Cardinality Overview"),
 
-		// Dashboard Guide (collapsed)
 		AddCustomPanelGroupCollapsed("Dashboard Guide (Click to Expand)",
 			[]GridItem{
-				{X: 0, Y: 0, W: 24, H: 10},
+				{X: 0, Y: 0, W: 24, H: 14},
 			},
 			panels.CardinalityDashboardGuide(),
 		),
 
-		// Clusters Excluded from Analysis (collapsed)
-		AddCustomPanelGroupCollapsed("Clusters Excluded from Analysis",
+		AddCustomPanelGroup("Fleet Overview",
 			[]GridItem{
-				{X: 0, Y: 0, W: 3, H: 6},
-				{X: 3, Y: 0, W: 9, H: 6},
-				{X: 12, Y: 0, W: 12, H: 6},
+				{X: 0, Y: 0, W: 5, H: 4},
+				{X: 5, Y: 0, W: 4, H: 4},
+				{X: 9, Y: 0, W: 5, H: 4},
+				{X: 14, Y: 0, W: 5, H: 4},
+				{X: 19, Y: 0, W: 5, H: 4},
+				{X: 0, Y: 4, W: 12, H: 8},
+				{X: 12, Y: 4, W: 12, H: 8},
 			},
-			panels.ExcludedClustersCount(datasource),
-			panels.ExcludedClustersTable(datasource),
-			panels.ExcludedClustersNote(),
-		),
-
-		// Cardinality Outliers — custom grid: stat(3) + table(9) + stat(3) + table(9)
-		AddCustomPanelGroup("Cardinality Outliers",
-			[]GridItem{
-				{X: 0, Y: 0, W: 3, H: 6},
-				{X: 3, Y: 0, W: 9, H: 6},
-				{X: 12, Y: 0, W: 3, H: 6},
-				{X: 15, Y: 0, W: 9, H: 6},
-			},
+			panels.FleetTotalCardinality(datasource),
+			panels.MonitoredClusters(datasource),
+			panels.PeakClusterChurn(datasource),
 			panels.ClusterOutliersCount(datasource),
-			panels.ClusterOutliersTable(datasource),
 			panels.MetricOutliersCount(datasource),
-			panels.MetricOutliersTable(datasource),
+			panels.FleetTotalCardinalityOverTime(datasource),
+			panels.FleetChurnOverTime(datasource),
 		),
 
-		// Cluster Cardinality
-		dashboard.AddPanelGroup("Cluster Cardinality",
-			panelgroup.PanelsPerLine(2),
+		AddCustomPanelGroup("Anomalies & Churn Triage",
+			[]GridItem{
+				{X: 0, Y: 0, W: 8, H: 8},
+				{X: 8, Y: 0, W: 8, H: 8},
+				{X: 16, Y: 0, W: 8, H: 8},
+			},
+			panels.ClusterOutliersTable(datasource),
+			panels.MetricOutliersTable(datasource),
+			panels.TopChurningClustersTable(datasource),
+		),
+
+		AddCustomPanelGroup("Cluster Cardinality",
+			[]GridItem{
+				{X: 0, Y: 0, W: 10, H: 12},
+				{X: 10, Y: 0, W: 14, H: 12},
+			},
 			panels.ClusterCardinalityOverTime(datasource),
 			panels.ClusterCardinalityTable(datasource),
 		),
 
-		// Metric Cardinality
-		dashboard.AddPanelGroup("Metric Cardinality",
-			panelgroup.PanelsPerLine(2),
+		AddCustomPanelGroup("Metric Cardinality",
+			[]GridItem{
+				{X: 0, Y: 0, W: 10, H: 12},
+				{X: 10, Y: 0, W: 14, H: 12},
+			},
 			panels.MetricCardinalityOverTime(datasource),
 			panels.MetricCardinalityTable(datasource),
-		),
-
-		// Global Recording Rules Cardinality (collapsed)
-		AddCustomPanelGroupCollapsed("Global Recording Rules Cardinality",
-			[]GridItem{
-				{X: 0, Y: 0, W: 10, H: 10},
-				{X: 10, Y: 0, W: 14, H: 10},
-			},
-			panels.GlobalRecordingRulesOverTime(datasource),
-			panels.GlobalRecordingRulesTable(datasource),
-		),
-
-		// Total Cardinality (collapsed)
-		AddCustomPanelGroupCollapsed("Total Cardinality",
-			[]GridItem{
-				{X: 0, Y: 0, W: 24, H: 11},
-			},
-			panels.TotalCardinalityOverTime(datasource),
 		),
 	)
 }

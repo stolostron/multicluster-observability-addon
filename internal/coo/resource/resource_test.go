@@ -177,6 +177,7 @@ var allDashboardNames = []string{
 	"acm-rs-pod-overview",
 	"acm-rs-workload-detail",
 	"acm-rs-workload-overview",
+	"acm-thanos-bucket",
 	"acm-virtual-machines-by-time-in-status",
 	"acm-virtual-machines-inventory",
 	"acm-virtual-machines-service-level",
@@ -317,6 +318,39 @@ func TestBuildDesiredDashboardsIncludesVirtualizationWhenMetricsUIEnabled(t *tes
 	for _, name := range virtualizationDashboardNames {
 		require.Contains(t, namespaces, name)
 		assert.Equal(t, addoncfg.InstallNamespace, namespaces[name])
+	}
+}
+
+func TestBuildDesiredDashboardsMetricsInspectorGating(t *testing.T) {
+	inspectorDashboards := []string{
+		"acm-metrics-cardinality-overview",
+		"acm-metrics-cardinality-cluster",
+		"acm-metrics-cardinality-name",
+		"acm-thanos-bucket",
+	}
+	reconciler := &HubResourceReconciler{
+		Opts: addon.Options{
+			Platform: addon.PlatformOptions{
+				Metrics: addon.MetricsOptions{
+					CollectionEnabled: true,
+					UI:                addon.MetricsUIOptions{Enabled: true},
+				},
+			},
+		},
+	}
+
+	for _, deployed := range []bool{true, false} {
+		names := map[string]struct{}{}
+		for _, db := range reconciler.buildDesiredDashboards(deployed, false) {
+			names[db.Name] = struct{}{}
+		}
+		for _, name := range inspectorDashboards {
+			if deployed {
+				assert.Contains(t, names, name, "metrics inspector deployed")
+			} else {
+				assert.NotContains(t, names, name, "metrics inspector not deployed")
+			}
+		}
 	}
 }
 

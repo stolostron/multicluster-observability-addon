@@ -122,14 +122,16 @@ func GetTypeVariable(datasource string) dashboard.Option {
 	)
 }
 
+// GetCardinalityClusterVariable lists the clusters tracked by the metrics
+// inspector cluster stream, which exposes the cluster name as by_cluster.
 func GetCardinalityClusterVariable(datasource string) dashboard.Option {
 	return dashboard.AddVariable("cluster",
 		listVar.List(
-			labelValuesVar.PrometheusLabelValues("cluster",
+			labelValuesVar.PrometheusLabelValues("by_cluster",
 				labelValuesVar.Matchers(
 					promql.SetLabelMatchers(
-						"cluster:cardinality",
-						[]promql.LabelMatcher{},
+						"cardinality_estimate",
+						[]promql.LabelMatcher{{Name: "group_by_keys", Type: "=", Value: "cluster"}},
 					),
 				),
 				dashboards.AddVariableDatasource(datasource),
@@ -197,14 +199,16 @@ func GetCardinalityPodMetricVariable(datasource string) dashboard.Option {
 	)
 }
 
+// GetCardinalityMetricNameVariable lists the metric names tracked by the
+// metrics inspector metric name stream, which exposes the name as by__name__.
 func GetCardinalityMetricNameVariable(datasource string) dashboard.Option {
 	return dashboard.AddVariable("metric_name",
 		listVar.List(
-			labelValuesVar.PrometheusLabelValues("metric_name",
+			labelValuesVar.PrometheusLabelValues("by__name__",
 				labelValuesVar.Matchers(
 					promql.SetLabelMatchers(
-						"cluster_name:cardinality",
-						[]promql.LabelMatcher{},
+						"cardinality_estimate",
+						[]promql.LabelMatcher{{Name: "group_by_keys", Type: "=", Value: "__name__"}},
 					),
 				),
 				dashboards.AddVariableDatasource(datasource),
@@ -214,14 +218,17 @@ func GetCardinalityMetricNameVariable(datasource string) dashboard.Option {
 	)
 }
 
+// GetCardinalityClusterForMetricVariable lists clusters from the stored
+// series rather than from the inspector estimates, so hub-generated metrics
+// that bypass ingress can still be drilled down.
 func GetCardinalityClusterForMetricVariable(datasource string) dashboard.Option {
 	return dashboard.AddVariable("cluster",
 		listVar.List(
 			labelValuesVar.PrometheusLabelValues("cluster",
 				labelValuesVar.Matchers(
 					promql.SetLabelMatchers(
-						"cluster_name:cardinality",
-						[]promql.LabelMatcher{{Name: "metric_name", Type: "=", Value: "$metric_name"}},
+						"{__name__=~\".+\"}",
+						[]promql.LabelMatcher{{Name: "__name__", Type: "=", Value: "$metric_name"}},
 					),
 				),
 				dashboards.AddVariableDatasource(datasource),
@@ -237,8 +244,11 @@ func GetCardinalityNamespaceForNameVariable(datasource string) dashboard.Option 
 			labelValuesVar.PrometheusLabelValues("namespace",
 				labelValuesVar.Matchers(
 					promql.SetLabelMatchers(
-						"cluster_namespace:cardinality",
-						[]promql.LabelMatcher{{Name: "cluster", Type: "=", Value: "$cluster"}},
+						"{__name__=~\".+\"}",
+						[]promql.LabelMatcher{
+							{Name: "__name__", Type: "=", Value: "$metric_name"},
+							{Name: "cluster", Type: "=", Value: "$cluster"},
+						},
 					),
 				),
 				dashboards.AddVariableDatasource(datasource),

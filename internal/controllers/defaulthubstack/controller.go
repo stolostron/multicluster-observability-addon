@@ -88,7 +88,7 @@ func SetupWithManager(mgr ctrl.Manager, logger logr.Logger) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
 		Named("default-hub-stack").
 		For(&addonv1beta1.AddOnDeploymentConfig{}, builder.WithPredicates(mcoaAODCPredicate)).
-		Watches(&corev1.ConfigMap{}, r.enqueueAODC(), builder.WithPredicates(chandlers.CardinalityRulesConfigMapPredicate()), builder.OnlyMetadata).
+		Watches(&corev1.ConfigMap{}, r.enqueueAODC(), builder.WithPredicates(chandlers.MetricsInspectorConfigMapPredicate()), builder.OnlyMetadata).
 		Watches(&operatorsv1alpha1.Subscription{}, r.enqueueAODC(), builder.WithPredicates(chandlers.CooSubscriptionPredicate())).
 		Build(r)
 	if err != nil {
@@ -121,7 +121,10 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	if r.APIReader != nil {
 		reader = r.APIReader
 	}
-	hasCardinalityRules := chandlers.HasCardinalityRules(ctx, reader)
+	metricsInspectorDeployed, err := chandlers.IsMetricsInspectorDeployed(ctx, reader)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to check metrics inspector deployment: %w", err)
+	}
 
 	canManageCOO, err := chandlers.CanManageCOOOnTheHub(ctx, r.Client, r.Log)
 	if err != nil {
@@ -142,7 +145,7 @@ func (r *DefaultHubStackReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		Logger:    r.Log,
 		Opts:      opts,
 	}
-	if err := hubReconciler.Reconcile(ctx, hasCardinalityRules, canManageCOO); err != nil {
+	if err := hubReconciler.Reconcile(ctx, metricsInspectorDeployed, canManageCOO); err != nil {
 		if stderrors.Is(err, cooresource.ErrPersesAPINotReady) {
 			r.logPersesWait(err.Error())
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
