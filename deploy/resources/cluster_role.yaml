@@ -104,5 +104,13 @@
     - apiGroups: ["observability.openshift.io"]
       resources: ["uiplugins"]
       verbs: ["get", "list", "watch", "create", "update", "delete", "patch"]
+    # COO admission additionally requires these virtual-group grants for writes
+    # and deletes on its protected CRs; RBAC on the real resources alone is denied.
+    # The /crossnamespace scope covers the default user workload PrometheusAgent
+    # config, which sets scrapeConfigNamespaceSelector: {}.
+    # See rhobs/observability-operator#1395 (docs/user-guides/cr-authorization.md).
+    - apiGroups: ["authorization.observability.openshift.io"]
+      resources: ["persesdashboards", "persesdatasources", "prometheusagents", "prometheusagents/crossnamespace"]
+      verbs: ["create", "update", "delete"]
 
 
