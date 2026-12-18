@@ -183,6 +183,7 @@ var allDashboardNames = []string{
 	"acm-virtual-machines-service-level",
 	"acm-virtual-machines-top-consumers",
 	"acm-virtual-machines-utilization",
+	"acm-virtualization-pvc-sizing",
 	"api-server-overview", // retired, kept for upgrade cleanup; see retiredDashboardNames
 	"etcd-overview",       // retired, kept for upgrade cleanup; see retiredDashboardNames
 	"k8s-apiserver",
@@ -273,6 +274,7 @@ var virtualizationDashboardNames = []string{
 	"acm-virtual-machines-inventory",
 	"acm-virtual-machines-utilization",
 	"acm-virtual-machines-service-level",
+	"acm-virtualization-pvc-sizing",
 	"acm-virtual-machines-by-time-in-status",
 	"acm-node-memory-overview",
 	"acm-openshift-virtualization-overview",
