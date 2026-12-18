@@ -30,10 +30,6 @@ import (
 
 var originalResourceAnnotationBytes = []byte(addoncfg.AnnotationOriginalResource)
 
-const (
-	localClusterNamespace = "local-cluster"
-)
-
 // WatcherReconciler triggers reconciliation in the AddonManager when something changes in an upstream resource
 type WatcherReconciler struct {
 	client.Client
@@ -157,18 +153,6 @@ func (r *WatcherReconciler) updateCache(mw *workv1.ManifestWork) {
 	}
 
 	r.Cache.Add(mw.Namespace, mw.Name, keys)
-}
-
-func (r *WatcherReconciler) enqueueForLocalCluster() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		r.Log.V(2).Info("Enqueue for local cluster event", "gvk", obj.GetObjectKind().GroupVersionKind().String(), "name", obj.GetName(), "namespace", obj.GetNamespace())
-		return []reconcile.Request{
-			{
-				Name:      addoncfg.Name,
-				Namespace: localClusterNamespace,
-			},
-		}
-	})
 }
 
 func (r *WatcherReconciler) enqueueForAllManagedClusters() handler.EventHandler {
