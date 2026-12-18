@@ -22,6 +22,21 @@ rules:
   - apiGroups: ["monitoring.rhobs"]
     resources: ["prometheusagents", "scrapeconfigs", "prometheusrules", "prometheuses", "monitoringstacks", "servicemonitors", "podmonitors", "probes"]
     verbs: ["get", "list", "watch", "create", "update", "delete", "patch"]
+  # COO checks the work agent when it applies and prunes ManifestWork resources.
+  - apiGroups: ["authorization.observability.openshift.io"]
+    resources: ["prometheusagents", "persesdashboards", "persesdatasources"]
+    verbs: ["create", "update", "delete"]
+  {{- if .Values.metrics.deployNonOCPStack }}
+  - apiGroups: ["authorization.observability.openshift.io"]
+    resources: ["prometheuses", "servicemonitors"]
+    verbs: ["create", "update", "delete"]
+  {{- end }}
+  {{- if .Values.metrics.monitoringStackPatches }}
+  # Remote write patches an existing user-owned stack.
+  - apiGroups: ["authorization.observability.openshift.io"]
+    resources: ["monitoringstacks"]
+    verbs: ["update"]
+  {{- end }}
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch", "create", "update", "delete", "patch"]
