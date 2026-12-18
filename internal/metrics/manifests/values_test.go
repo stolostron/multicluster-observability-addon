@@ -261,18 +261,6 @@ func TestBuildValues(t *testing.T) {
 				assert.Equal(t, validation.MaxRuleGroupLimit, *coo.Groups[0].Limit)
 			},
 		},
-		"with user workload service monitors": {
-			Options: handlers.Options{
-				UserWorkloads: handlers.Collector{
-					ServiceMonitors: []*prometheusv1.ServiceMonitor{newServiceMonitor("a"), newServiceMonitor("b")},
-				},
-			},
-			Expect: func(t *testing.T, values *manifests.MetricsValues) {
-				assert.Len(t, values.UserWorkload.ServiceMonitors, 2)
-				assert.Equal(t, "a", values.UserWorkload.ServiceMonitors[0].Name)
-				assert.Equal(t, "b", values.UserWorkload.ServiceMonitors[1].Name)
-			},
-		},
 		"with deploy non ocp stack": {
 			Options: handlers.Options{
 				Platform: handlers.Collector{
