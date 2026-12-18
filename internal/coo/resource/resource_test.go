@@ -359,17 +359,65 @@ func TestBuildDesiredDashboardsIncludesLokiOnlyWithDefaultStack(t *testing.T) {
 	assert.Empty(t, reconciler.buildDesiredDashboards(false, false))
 }
 
-func TestReconcileUIPluginWithLogsOnly(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
-	r := &HubResourceReconciler{Client: k8s, Logger: logr.Discard()}
-	require.NoError(t, r.reconcileUIPlugin(t.Context(), true, false, false))
+func TestReconcileUIPluginForPersesDashboards(t *testing.T) {
+	tests := []struct {
+		name    string
+		opts    addon.PlatformOptions
+		wantACM bool
+	}{
+		{
+			name: "logs only",
+			opts: addon.PlatformOptions{Logs: addon.LogsOptions{DefaultStack: true}},
+		},
+		{
+			name: "right-sizing with metrics UI disabled",
+			opts: addon.PlatformOptions{
+				AnalyticsOptions: addon.AnalyticsOptions{
+					RightSizing: addon.RightSizingOptions{Delegated: true, NamespaceEnabled: true},
+				},
+			},
+			wantACM: true,
+		},
+	}
 
-	plugin := &uiplugin.UIPlugin{}
-	require.NoError(t, k8s.Get(t.Context(), client.ObjectKey{Name: uiPluginName}, plugin))
-	require.NotNil(t, plugin.Spec.Monitoring)
-	require.NotNil(t, plugin.Spec.Monitoring.Perses)
-	assert.True(t, plugin.Spec.Monitoring.Perses.Enabled)
-	assert.Nil(t, plugin.Spec.Monitoring.ACM)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k8s := fake.NewClientBuilder().WithScheme(addoncfg.NewScheme()).WithObjects(
+				&apiextensionsv1.CustomResourceDefinition{
+					Name: persesDashboardCRDName,
+					Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+						Versions: []apiextensionsv1.CustomResourceDefinitionVersion{
+							{Name: persesv1.GroupVersion.Version, Served: true, Storage: true},
+						},
+					},
+				},
+				&apiextensionsv1.CustomResourceDefinition{Name: persesDatasourceCRDName},
+			).Build()
+			r := &HubResourceReconciler{
+				Client: k8s,
+				Logger: logr.Discard(),
+				Opts:   addon.Options{Platform: tt.opts},
+			}
+
+			require.NoError(t, r.Reconcile(t.Context(), false, false))
+
+			plugin := &uiplugin.UIPlugin{}
+			require.NoError(t, k8s.Get(t.Context(), client.ObjectKey{Name: uiPluginName}, plugin))
+			monitoring := plugin.Spec.Monitoring
+			require.NotNil(t, monitoring)
+			require.NotNil(t, monitoring.Perses)
+			assert.True(t, monitoring.Perses.Enabled)
+			if !tt.wantACM {
+				assert.Nil(t, monitoring.ACM)
+				return
+			}
+
+			require.NotNil(t, monitoring.ACM)
+			assert.True(t, monitoring.ACM.Enabled)
+			assert.NotEmpty(t, monitoring.ACM.ThanosQuerier.Url)
+			assert.NotEmpty(t, monitoring.ACM.Alertmanager.Url)
+		})
+	}
 }
 
 var virtualizationDashboardNames = []string{

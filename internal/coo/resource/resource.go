@@ -187,7 +187,8 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, metricsInspectorD
 		}
 	}
 
-	if err := r.reconcileUIPlugin(ctx, features.PersesEnabled, features.HasDashboards, features.IncidentDetectionEnabled); err != nil {
+	acmMonitoringEnabled := features.HasDashboards || features.HasAnalyticsDashboards
+	if err := r.reconcileUIPlugin(ctx, features.PersesEnabled, acmMonitoringEnabled, features.IncidentDetectionEnabled); err != nil {
 		return fmt.Errorf("failed to reconcile UIPlugin: %w", err)
 	}
 
@@ -364,7 +365,7 @@ func (r *HubResourceReconciler) ensureAnalyticsNamespace(ctx context.Context) er
 
 // --- UIPlugin ---
 
-func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEnabled, metricsUIEnabled, incidentDetectionEnabled bool) error {
+func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEnabled, acmMonitoringEnabled, incidentDetectionEnabled bool) error {
 	monitoringUINeeded := persesEnabled || incidentDetectionEnabled
 
 	if !monitoringUINeeded {
@@ -386,9 +387,8 @@ func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEna
 		},
 	}
 
-	// Logging or analytics can enable Perses without the metrics UI. Configure
-	// ACM's Alertmanager and Thanos integration only when metrics UI is enabled.
-	if metricsUIEnabled {
+	// Metrics and analytics dashboards use the ACM monitoring backends.
+	if acmMonitoringEnabled {
 		desired.Spec.Monitoring.ACM = &uiplugin.AdvancedClusterManagementReference{
 			Enabled: true,
 			Alertmanager: uiplugin.AlertmanagerReference{
