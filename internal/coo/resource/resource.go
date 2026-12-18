@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	"github.com/go-logr/logr"
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
@@ -24,6 +25,7 @@ import (
 	addoncfg "github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	imanifests "github.com/stolostron/multicluster-observability-addon/internal/analytics/incident-detection/manifests"
 	cmanifests "github.com/stolostron/multicluster-observability-addon/internal/coo/manifests"
+	"github.com/stolostron/multicluster-observability-addon/internal/mcoagateway"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm"
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
 	k8sapiserver "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/apiserver"
@@ -32,6 +34,7 @@ import (
 	networking "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/networking"
 	slo "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/k8s/slo"
 	incident_management "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/incident-management"
+	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/logging"
 	rsperses "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/rightsizing"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/thanos"
 	virt "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/virtualization"
@@ -47,6 +50,7 @@ import (
 const (
 	dsThanos             = "rbac-query-proxy-datasource"
 	dsPlatformPrometheus = "platform-prometheus-datasource"
+	dsLoki               = "loki-datasource"
 	clusterLabelName     = ""
 
 	ManagedByLabelValue = "mcoa-hub-resource-reconciler"
@@ -102,7 +106,7 @@ func EvaluateHubStackFeatures(opts addon.Options) HubStackFeatures {
 				opts.Platform.AnalyticsOptions.RightSizing.WorkloadEnabled ||
 				opts.Platform.AnalyticsOptions.RightSizing.PodEnabled))
 
-	persesEnabled := hasDashboards || hasAnalyticsDashboards
+	persesEnabled := hasDashboards || hasAnalyticsDashboards || opts.Platform.Logs.DefaultStack
 
 	return HubStackFeatures{
 		HasDashboards:            hasDashboards,
@@ -133,11 +137,11 @@ func (r *HubResourceReconciler) reader() client.Reader {
 }
 
 // readerFor returns APIReader for unwatched hub resource types (Namespace,
-// OperatorGroup) and the cached Client for watched types (Subscription,
+// OperatorGroup, Certificate, Secret) and the cached Client for watched types (Subscription,
 // PersesDashboard, PersesDatasource, UIPlugin).
 func (r *HubResourceReconciler) readerFor(obj client.Object) client.Reader {
 	switch obj.(type) {
-	case *corev1.Namespace, *operatorsv1.OperatorGroup:
+	case *corev1.Namespace, *operatorsv1.OperatorGroup, *certmanagerv1.Certificate, *corev1.Secret:
 		return r.reader()
 	default:
 		return r.Client
@@ -147,6 +151,7 @@ func (r *HubResourceReconciler) readerFor(obj client.Object) client.Reader {
 func (r *HubResourceReconciler) Reconcile(ctx context.Context, metricsInspectorDeployed, canManageCOO bool) error {
 	features := EvaluateHubStackFeatures(r.Opts)
 	cooNeeded := features.PersesEnabled && canManageCOO
+	hasLokiDatasource := r.Opts.Platform.Logs.DefaultStack
 
 	if cooNeeded {
 		if err := r.reconcileCOOOperator(ctx, true); err != nil {
@@ -171,7 +176,7 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, metricsInspectorD
 		wait = err
 	}
 
-	if err := r.reconcileDatasources(ctx, features.HasDashboards, features.HasAnalyticsDashboards); err != nil {
+	if err := r.reconcileDatasources(ctx, features.HasDashboards, features.HasAnalyticsDashboards, hasLokiDatasource); err != nil {
 		if !stderrors.Is(err, ErrPersesAPINotReady) {
 			return fmt.Errorf("failed to reconcile datasources: %w", err)
 		}
@@ -182,7 +187,8 @@ func (r *HubResourceReconciler) Reconcile(ctx context.Context, metricsInspectorD
 		}
 	}
 
-	if err := r.reconcileUIPlugin(ctx, features.PersesEnabled, features.IncidentDetectionEnabled); err != nil {
+	acmMonitoringEnabled := features.HasDashboards || features.HasAnalyticsDashboards
+	if err := r.reconcileUIPlugin(ctx, features.PersesEnabled, acmMonitoringEnabled, features.IncidentDetectionEnabled); err != nil {
 		return fmt.Errorf("failed to reconcile UIPlugin: %w", err)
 	}
 
@@ -359,7 +365,7 @@ func (r *HubResourceReconciler) ensureAnalyticsNamespace(ctx context.Context) er
 
 // --- UIPlugin ---
 
-func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEnabled, incidentDetectionEnabled bool) error {
+func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEnabled, acmMonitoringEnabled, incidentDetectionEnabled bool) error {
 	monitoringUINeeded := persesEnabled || incidentDetectionEnabled
 
 	if !monitoringUINeeded {
@@ -381,7 +387,8 @@ func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEna
 		},
 	}
 
-	if persesEnabled {
+	// Metrics and analytics dashboards use the ACM monitoring backends.
+	if acmMonitoringEnabled {
 		desired.Spec.Monitoring.ACM = &uiplugin.AdvancedClusterManagementReference{
 			Enabled: true,
 			Alertmanager: uiplugin.AlertmanagerReference{
@@ -402,8 +409,8 @@ func (r *HubResourceReconciler) reconcileUIPlugin(ctx context.Context, persesEna
 
 // --- Datasources ---
 
-func (r *HubResourceReconciler) reconcileDatasources(ctx context.Context, hasDashboards, hasAnalyticsDashboards bool) error {
-	if hasDashboards || hasAnalyticsDashboards {
+func (r *HubResourceReconciler) reconcileDatasources(ctx context.Context, hasDashboards, hasAnalyticsDashboards, hasLokiDatasource bool) error {
+	if hasDashboards || hasAnalyticsDashboards || hasLokiDatasource {
 		// While the CRD is missing or being deleted, the API server takes no
 		// new datasources, and it deletes the existing ones with the CRD.
 		if _, err := r.getPersesCRD(ctx, persesDatasourceCRDName); err != nil {
@@ -435,6 +442,37 @@ func (r *HubResourceReconciler) reconcileDatasources(ctx context.Context, hasDas
 	} else {
 		if err := r.deleteIfManaged(ctx, &persesv1.PersesDatasource{
 			Name: dsThanos, Namespace: addoncfg.AnalyticsNamespace,
+		}); err != nil {
+			return err
+		}
+	}
+
+	if hasLokiDatasource {
+		cert, err := mcoagateway.BuildPersesLokiClientCertificate()
+		if err != nil {
+			return fmt.Errorf("failed to build Perses Loki client certificate: %w", err)
+		}
+		cert.Labels = managedResourceLabels
+		cert.Spec.SecretTemplate = &certmanagerv1.CertificateSecretTemplate{Labels: managedResourceLabels}
+		if err := r.applyResource(ctx, cert); err != nil {
+			return fmt.Errorf("failed to apply Perses Loki client certificate: %w", err)
+		}
+		if err := r.applyResource(ctx, buildLokiDatasource(addoncfg.InstallNamespace)); err != nil {
+			return fmt.Errorf("failed to apply loki datasource: %w", err)
+		}
+	} else {
+		if err := r.deleteIfManaged(ctx, &persesv1.PersesDatasource{
+			ObjectMeta: metav1.ObjectMeta{Name: dsLoki, Namespace: addoncfg.InstallNamespace},
+		}); err != nil {
+			return err
+		}
+		if err := r.deleteIfManaged(ctx, &certmanagerv1.Certificate{
+			ObjectMeta: metav1.ObjectMeta{Name: mcoagateway.DefaultPersesLokiClientMTLSSecretName, Namespace: addoncfg.InstallNamespace},
+		}); err != nil {
+			return err
+		}
+		if err := r.deleteIfManaged(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: mcoagateway.DefaultPersesLokiClientMTLSSecretName, Namespace: addoncfg.InstallNamespace},
 		}); err != nil {
 			return err
 		}
@@ -510,6 +548,56 @@ func buildPlatformPrometheusDatasource(namespace string) *persesv1.PersesDatasou
 								},
 							},
 							"scrapeInterval": "5m",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func buildLokiDatasource(namespace string) *persesv1.PersesDatasource {
+	return &persesv1.PersesDatasource{
+		TypeMeta: metav1.TypeMeta{APIVersion: "perses.dev/v1alpha1", Kind: "PersesDatasource"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      dsLoki,
+			Namespace: namespace,
+			Labels:    managedResourceLabels,
+		},
+		Spec: persesv1.DatasourceSpec{
+			Client: &persesv1.Client{
+				TLS: &persesv1.TLS{
+					Enable: true,
+					CaCert: &persesv1.Certificate{
+						SecretSource: persesv1.SecretSource{
+							Type: persesv1.SecretSourceTypeSecret,
+							Name: mcoagateway.DefaultStorageMTLSSecretName,
+						},
+						CertPath: "ca.crt",
+					},
+					UserCert: &persesv1.Certificate{
+						SecretSource: persesv1.SecretSource{
+							Type: persesv1.SecretSourceTypeSecret,
+							Name: mcoagateway.DefaultPersesLokiClientMTLSSecretName,
+						},
+						CertPath:       "tls.crt",
+						PrivateKeyPath: "tls.key",
+					},
+				},
+			},
+			Config: persesv1.Datasource{
+				Spec: specdatasource.Spec{
+					Default: false,
+					Plugin: specplugin.Plugin{
+						Kind: "LokiDatasource",
+						Spec: map[string]any{
+							"proxy": map[string]any{
+								"kind": "HTTPProxy",
+								"spec": map[string]any{
+									"url":    "https://mcoa-observability-observatorium-api." + addoncfg.InstallNamespace + ".svc:8080/api/logs/v1",
+									"secret": dsLoki + "-secret",
+								},
+							},
 						},
 					},
 				},
@@ -662,6 +750,7 @@ func allPossibleDashboardNames() map[string]struct{} {
 			buildK8sPersesDashboards,
 			buildThanosPersesDashboards,
 			buildMetricsInspectorPersesDashboards,
+			buildLokiPersesDashboards,
 			buildIncidentDetectionPersesDashboards,
 			buildNamespaceRSPersesDashboards,
 			buildVMRSPersesDashboards,
@@ -704,6 +793,9 @@ func (r *HubResourceReconciler) buildDesiredDashboards(metricsInspectorDeployed,
 
 	if incidentDetectionEnabled {
 		dashboards = r.appendDashboards(dashboards, "incident-detection", buildIncidentDetectionPersesDashboards)
+	}
+	if r.Opts.Platform.Logs.DefaultStack {
+		dashboards = r.appendDashboards(dashboards, "Loki", buildLokiPersesDashboards)
 	}
 
 	if r.Opts.Platform.AnalyticsOptions.RightSizing.Delegated {
@@ -890,6 +982,12 @@ func buildMetricsInspectorPersesDashboards() ([]persesv1.PersesDashboard, error)
 		acm.BuildACMMetricsCardinalityName,
 		acm.BuildACMThanosBucket,
 	}, dsThanos, addoncfg.InstallNamespace)
+}
+
+func buildLokiPersesDashboards() ([]persesv1.PersesDashboard, error) {
+	return buildFromBuilders([]dashboardBuilderFunc{
+		logging.BuildACMLogs,
+	}, dsLoki, addoncfg.InstallNamespace)
 }
 
 func buildIncidentDetectionPersesDashboards() ([]persesv1.PersesDashboard, error) {

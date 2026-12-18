@@ -39,3 +39,8 @@ spec:
   # Enables Observability UI Metrics
   - name: platformMetricsUI
     value: "true"
+  # Managed Logging
+  - name: platformLogsDefault
+    value: "false"
+  - name: hubHostname
+    value: ""

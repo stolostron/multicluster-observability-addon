@@ -180,6 +180,10 @@ github.com/perses/plugins/barchart v0.14.1 h1:vGx07sXbcQRqWjs2fg7Zi25oHpQsMTCngu
 github.com/perses/plugins/barchart v0.14.1/go.mod h1:cNUiPCFIHmt9UyQw4lg2c4uEpbrehoqV/aK15ShsuT0=
 github.com/perses/plugins/gaugechart v0.14.1 h1:5JKD5+FceGPhiaal8KKYYmHZGVnXLmF44PPWE9sSCiE=
 github.com/perses/plugins/gaugechart v0.14.1/go.mod h1:5tIlf2P9EymGOoaQZWA2WySDqUyi4k50tY3lcrJP1Xw=
+github.com/perses/plugins/logstable v0.4.1 h1:vsEJIm/KzqyXTxSSz8ZCxtSdPSCX0MDYwne4TxqVYvo=
+github.com/perses/plugins/logstable v0.4.1/go.mod h1:nzqJJ7LkkTdio6IY7d0aUELOfilX/JgKpwPQkVNBlgo=
+github.com/perses/plugins/loki v0.7.1 h1:swoTzYaF2FvMJZ3LCXEwQkWHqDWvs02ysFVApF9uj0A=
+github.com/perses/plugins/loki v0.7.1/go.mod h1:h8hxH3and5DDI3OuJ5hBW6XAMevJkVKOn07H+EZe9+o=
 github.com/perses/plugins/markdown v0.13.1 h1:jnSHOB5fd19/WoHODrYvB2YxNgBxWtBNCthqvQVm8ss=
 github.com/perses/plugins/markdown v0.13.1/go.mod h1:oe84KaVjcHjo+V2C2HrH+N1pe/sV7ff7kSitpt8FL2Q=
 github.com/perses/plugins/piechart v0.15.1 h1:llgUF4G0pbY7Z3EyyH5e0DWIS+GpsmDWUfZGsXGZxaA=
