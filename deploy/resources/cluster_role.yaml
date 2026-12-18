@@ -84,6 +84,10 @@
     - apiGroups: ["monitoring.rhobs"]
       resources: ["prometheusagents", "scrapeconfigs", "prometheusrules"]
       verbs: ["get", "list", "watch", "create", "update", "delete", "patch"]
+    # COO checks the caller's virtual permissions in addition to ordinary RBAC.
+    - apiGroups: ["authorization.observability.openshift.io"]
+      resources: ["prometheusagents", "persesdashboards", "persesdatasources"]
+      verbs: ["create", "update", "delete"]
     - apiGroups: ["config.openshift.io"]
       resources: ["apiservers"]
       verbs: ["get", "list", "watch"]
