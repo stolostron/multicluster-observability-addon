@@ -10,6 +10,8 @@ import (
 	"github.com/stolostron/multicluster-observability-addon/internal/addon"
 	"github.com/stolostron/multicluster-observability-addon/internal/addon/config"
 	imanifests "github.com/stolostron/multicluster-observability-addon/internal/analytics/incident-detection/manifests"
+	apiserver "github.com/stolostron/multicluster-observability-addon/internal/perses/dashboards/acm/k8s/apiserver"
+	etcd "github.com/stolostron/multicluster-observability-addon/internal/perses/dashboards/acm/k8s/etcd"
 	rsperses "github.com/stolostron/multicluster-observability-addon/internal/perses/dashboards/rightsizing"
 	"github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm"
 	hcp "github.com/stolostron/multicluster-observability-addon/pkg/perses/dashboards/acm/hosted-control-plane"
@@ -249,7 +251,6 @@ func buildK8sDashboards() []DashboardValue {
 	}
 	builders := []dashboardBuilder{
 		{acm.BuildK8sDashboards, "Kubernetes"},
-		{acm.BuildETCDDashboards, "ETCD"},
 	}
 
 	var dashboards []DashboardValue
@@ -276,6 +277,19 @@ func buildK8sDashboards() []DashboardValue {
 			})
 		}
 	}
+
+	// These custom dashboards match the Grafana originals
+	// (dash-k8s-apiserver.yaml / dash-k8s-etcd.yaml in MCO) and replace the
+	// upstream community-mixins ones. The upstream API server dashboard is an
+	// SLO-style layout already shipped separately as k8s-slo-api-server
+	// (ACM-50282); the upstream etcd dashboard ships under a different name
+	// and panel set than the Grafana original (ACM-53040).
+	customBuilders := []DashboardBuilder{
+		{apiserver.BuildAPIServerOverview, "APIServerOverview"},
+		{etcd.BuildETCDOverview, "ETCDOverview"},
+	}
+	dashboards = append(dashboards, buildDashboards(customBuilders, dsThanos, config.InstallNamespace)...)
+
 	return dashboards
 }
 
