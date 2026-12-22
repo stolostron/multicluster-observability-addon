@@ -490,8 +490,13 @@ func TestWorkAgentClusterRole_COOWriteAuthorization(t *testing.T) {
 			require.Truef(t, allowed(resource, verb), "missing %s on %s.authorization.observability.openshift.io", verb, resource)
 		}
 	}
-	// Patched MonitoringStacks belong to users: the work agent must not be able to delete them.
-	require.False(t, allowed("monitoringstacks", "delete"), "work agent must not delete user MonitoringStacks")
+	// COO checks updates against the existing stack's scope, even for a remote-write patch.
+	for _, resource := range []string{"monitoringstacks", "monitoringstacks/crossnamespace", "monitoringstacks/clusterrolebindings"} {
+		require.Truef(t, allowed(resource, "update"), "missing virtual update on %s", resource)
+		for _, verb := range []string{"create", "delete", "patch"} {
+			require.Falsef(t, allowed(resource, verb), "unexpected virtual %s on %s", verb, resource)
+		}
+	}
 }
 
 func TestGetValuesFunc_NetworkPolicies(t *testing.T) {

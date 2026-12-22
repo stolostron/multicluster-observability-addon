@@ -30,6 +30,11 @@ rules:
   - apiGroups: ["authorization.observability.openshift.io"]
     resources: ["prometheusagents", "prometheusagents/crossnamespace"]
     verbs: ["create", "update", "delete"]
+  # COO checks the existing stack's scope when applying raw remote-write patches.
+  # These stacks belong to users, so grant only virtual update.
+  - apiGroups: ["authorization.observability.openshift.io"]
+    resources: ["monitoringstacks", "monitoringstacks/crossnamespace", "monitoringstacks/clusterrolebindings"]
+    verbs: ["update"]
   - apiGroups: ["monitoring.thanos.io"]
     resources: ["thanosreceives", "thanosqueries", "thanoscompacts", "thanosstores", "thanosrulers"]
     verbs: ["get", "list", "watch", "create", "update", "delete", "patch"]
