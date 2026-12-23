@@ -19,7 +19,7 @@ jobs:
         go-version-file: 'go.mod'
       id: go  
     - name: Lint
-      uses: golangci/golangci-lint-action@v7
+      uses: golangci/golangci-lint-action@v10.0.0
       with:
         version: v2.11.4
         args: --timeout=4m
