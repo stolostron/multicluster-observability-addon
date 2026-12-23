@@ -19,12 +19,12 @@ jobs:
         go-version-file: go.mod
       id: go
     - name: Lint
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10.0.0
       with:
         version: v2.15.0
         args: --timeout=4m --build-tags=promql
     - name: Lint pkg/perses submodule
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10.0.0
       with:
         version: v2.15.0
         args: --timeout=4m
